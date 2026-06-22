@@ -173,9 +173,12 @@ Page {
                                     page.rdpViewVisible || page.profileMenuOpen) {
                                 return
                             }
+                            if (page.focusedProfileIndex === index) {
+                                return
+                            }
 
                             page.touchSelectOnlyIndex = -1
-                            page.setFocusedProfileIndex(index)
+                            page.setFocusedProfileIndex(index, false)
                             profileStore.log("profile_card_focus_sync index=" +
                                              index + " reason=" + reason)
                         }
@@ -194,15 +197,14 @@ Page {
 
                         onCascadesActiveChanged: {
                             if (cascadesActive) {
-                                cardRoot.ListItem.view.pageRoot.setFocusedProfileIndex(
-                                            cardRoot.ownIndex())
+                                cardRoot.syncVisibleFocus("active")
                             }
                         }
 
                         onCascadesSelectedChanged: {
-                            if (cascadesSelected) {
-                                cardRoot.ListItem.view.pageRoot.setFocusedProfileIndex(
-                                            cardRoot.ownIndex())
+                            if (cascadesSelected &&
+                                    !cardRoot.ListItem.view.pageRoot.syncingGridSelection) {
+                                cardRoot.syncVisibleFocus("selected")
                             }
                         }
 
@@ -212,7 +214,7 @@ Page {
                                 var index = cardRoot.ownIndex()
                                 if (page.currentGridProfileIndex() !== index) {
                                     page.touchSelectOnlyIndex = index
-                                    page.setFocusedProfileIndex(index)
+                                    page.setFocusedProfileIndex(index, false)
                                 } else {
                                     page.touchSelectOnlyIndex = -1
                                 }
@@ -250,7 +252,7 @@ Page {
                 var index = Number(indexPath[0])
                 if (mainPage.touchSelectOnlyIndex === index) {
                     mainPage.touchSelectOnlyIndex = -1
-                    mainPage.setFocusedProfileIndex(index)
+                    mainPage.setFocusedProfileIndex(index, false)
                     profileStore.log("profile_touch_select_only index=" + index +
                                      " name=\"" + pcModel.value(index).name + "\"")
                     return
@@ -258,7 +260,7 @@ Page {
 
                 mainPage.touchSelectOnlyIndex = -1
                 var item = dataModel.data(indexPath)
-                mainPage.setFocusedProfileIndex(index)
+                mainPage.setFocusedProfileIndex(index, false)
                 mainPage.closeProfileMenu(false)
                 mainPage.flashProfile(index)
                 profileStore.log("profile_triggered name=\"" + item.name + "\" host=\"" + item.host + "\"")
@@ -269,7 +271,7 @@ Page {
                 if (selected && indexPath.length > 0 && !mainPage.syncingGridSelection) {
                     profileStore.log("profile_grid_selection_event index=" +
                                      Number(indexPath[0]) + " source=cascades")
-                    mainPage.setFocusedProfileIndex(indexPath[0])
+                    mainPage.setFocusedProfileIndex(indexPath[0], false)
                 }
             }
 
@@ -277,7 +279,7 @@ Page {
                 if (indexPath.length > 0 && !mainPage.syncingGridSelection) {
                     profileStore.log("profile_grid_activation_event index=" +
                                      Number(indexPath[0]))
-                    mainPage.setFocusedProfileIndex(indexPath[0])
+                    mainPage.setFocusedProfileIndex(indexPath[0], false)
                 }
             }
 
@@ -942,15 +944,24 @@ Page {
         mainPage.syncingGridSelection = true
         pcGrid.clearSelection()
         pcGrid.select([ index ], true)
-        pcGrid.scrollToItem([ index ], ScrollAnimation.None)
         mainPage.syncingGridSelection = false
         var selected = mainPage.indexFromIndexPath(pcGrid.selected())
         profileStore.log("profile_grid_select_sync index=" + index +
                          " selected=" + selected)
     }
 
-    function setFocusedProfileIndex(index) {
+    function setFocusedProfileIndex(index, syncGridSelection) {
         if (!mainPage.isValidProfileIndex(index)) {
+            return
+        }
+
+        if (syncGridSelection === undefined) {
+            syncGridSelection = false
+        }
+
+        var changed = mainPage.focusedProfileIndex !== index
+        if (!changed) {
+            mainPage.selectedProfileIndex = index
             return
         }
 
@@ -959,13 +970,12 @@ Page {
             mainPage.setProfileFocused(mainPage.focusedProfileIndex, false)
         }
         mainPage.setProfileFocused(index, true)
-        if (mainPage.focusedProfileIndex !== index) {
-            profileStore.log("profile_focus index=" + index +
-                             " name=\"" + pcModel.value(index).name + "\"")
-        }
+        profileStore.log("profile_focus index=" + index +
+                         " name=\"" + pcModel.value(index).name + "\"")
         mainPage.focusedProfileIndex = index
         mainPage.selectedProfileIndex = index
-        if (!mainPage.syncingGridSelection) {
+        if (syncGridSelection && !mainPage.syncingGridSelection &&
+                mainPage.indexFromIndexPath(pcGrid.selected()) !== index) {
             mainPage.syncGridSelection(index)
         }
     }
