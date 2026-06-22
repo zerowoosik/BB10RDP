@@ -10,6 +10,8 @@ Page {
     property int editingProfileIndex: -1
     property int deleteProfileIndex: -1
     property int profileMenuFocusIndex: -1
+    property int touchSelectOnlyIndex: -1
+    property bool syncingGridSelection: false
     property bool profileMenuSelectionArmed: false
     property bool profileMenuOpen: false
     property bool rdpViewVisible: false
@@ -125,8 +127,14 @@ Page {
 
                         onTouch: {
                             if (event.touchType == TouchType.Down) {
-                                cardRoot.ListItem.view.pageRoot.setFocusedProfileIndex(
-                                            cardRoot.ownIndex())
+                                var page = cardRoot.ListItem.view.pageRoot
+                                var index = cardRoot.ownIndex()
+                                if (page.currentGridProfileIndex() !== index) {
+                                    page.touchSelectOnlyIndex = index
+                                    page.setFocusedProfileIndex(index)
+                                } else {
+                                    page.touchSelectOnlyIndex = -1
+                                }
                             }
                         }
 
@@ -158,16 +166,26 @@ Page {
             ]
 
             onTriggered: {
+                var index = Number(indexPath[0])
+                if (mainPage.touchSelectOnlyIndex === index) {
+                    mainPage.touchSelectOnlyIndex = -1
+                    mainPage.setFocusedProfileIndex(index)
+                    profileStore.log("profile_touch_select_only index=" + index +
+                                     " name=\"" + pcModel.value(index).name + "\"")
+                    return
+                }
+
+                mainPage.touchSelectOnlyIndex = -1
                 var item = dataModel.data(indexPath)
-                mainPage.setFocusedProfileIndex(indexPath[0])
+                mainPage.setFocusedProfileIndex(index)
                 mainPage.closeProfileMenu(false)
-                mainPage.flashProfile(indexPath[0])
+                mainPage.flashProfile(index)
                 profileStore.log("profile_triggered name=\"" + item.name + "\" host=\"" + item.host + "\"")
                 mainPage.openRdpProfile(item)
             }
 
             onSelectionChanged: {
-                if (selected && indexPath.length > 0) {
+                if (selected && indexPath.length > 0 && !mainPage.syncingGridSelection) {
                     mainPage.setFocusedProfileIndex(indexPath[0])
                 }
             }
@@ -767,6 +785,7 @@ Page {
         mainPage.focusedProfileIndex = -1
         mainPage.selectedProfileIndex = -1
         mainPage.profileMenuFocusIndex = -1
+        mainPage.touchSelectOnlyIndex = -1
         mainPage.profileMenuSelectionArmed = false
         mainPage.profileMenuOpen = false
         var profiles = profileStore.loadProfiles()
@@ -829,6 +848,17 @@ Page {
         pcModel.replace(index, item)
     }
 
+    function syncGridSelection(index) {
+        if (!mainPage.isValidProfileIndex(index)) {
+            return
+        }
+
+        mainPage.syncingGridSelection = true
+        pcGrid.clearSelection()
+        pcGrid.select([ index ], true)
+        mainPage.syncingGridSelection = false
+    }
+
     function setFocusedProfileIndex(index) {
         if (!mainPage.isValidProfileIndex(index)) {
             return
@@ -845,6 +875,9 @@ Page {
         }
         mainPage.focusedProfileIndex = index
         mainPage.selectedProfileIndex = index
+        if (!mainPage.syncingGridSelection) {
+            mainPage.syncGridSelection(index)
+        }
     }
 
     function moveProfileFocus(deltaColumns, deltaRows) {
@@ -876,6 +909,7 @@ Page {
         }
 
         var nextIndex = Math.min((row * columns) + column, maxIndex)
+        mainPage.touchSelectOnlyIndex = -1
         mainPage.setFocusedProfileIndex(nextIndex)
     }
 
@@ -912,8 +946,7 @@ Page {
             return false
         }
 
-        mainPage.focusedProfileIndex = index
-        mainPage.selectedProfileIndex = index
+        mainPage.setFocusedProfileIndex(index)
         profileStore.log("profile_menu_target index=" + index +
                          " name=\"" + pcModel.value(index).name + "\"")
         return true
