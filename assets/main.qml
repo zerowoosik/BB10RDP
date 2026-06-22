@@ -68,6 +68,7 @@ Page {
 
         ListView {
             id: pcGrid
+            objectName: "pcGrid"
             property variant pageRoot: mainPage
             visible: !mainPage.rdpViewVisible
             enabled: !mainPage.profileMenuOpen
@@ -100,6 +101,10 @@ Page {
                         id: cardRoot
                         property bool cascadesActive: ListItem.active
                         property bool cascadesSelected: ListItem.selected
+                        property bool cascadesFocused: focused
+                        property bool cascadesNavigationHighlighted: navigation.wantsHighlight
+                        navigation.focusPolicy: NavigationFocusPolicy.Focusable
+                        navigation.defaultHighlightEnabled: false
                         background: ListItemData.flash ? Color.create("#0a84c6") :
                                     (ListItemData.focused ? Color.create("#143845") :
                                                             Color.create("#18242d"))
@@ -159,6 +164,32 @@ Page {
                                 return Number(cardRoot.ListItem.indexPath[0])
                             }
                             return -1
+                        }
+
+                        function syncVisibleFocus(reason) {
+                            var page = cardRoot.ListItem.view.pageRoot
+                            var index = cardRoot.ownIndex()
+                            if (!page.isValidProfileIndex(index) ||
+                                    page.rdpViewVisible || page.profileMenuOpen) {
+                                return
+                            }
+
+                            page.touchSelectOnlyIndex = -1
+                            page.setFocusedProfileIndex(index)
+                            profileStore.log("profile_card_focus_sync index=" +
+                                             index + " reason=" + reason)
+                        }
+
+                        onCascadesFocusedChanged: {
+                            if (cascadesFocused) {
+                                cardRoot.syncVisibleFocus("control")
+                            }
+                        }
+
+                        onCascadesNavigationHighlightedChanged: {
+                            if (cascadesNavigationHighlighted) {
+                                cardRoot.syncVisibleFocus("navigation")
+                            }
                         }
 
                         onCascadesActiveChanged: {
@@ -911,6 +942,7 @@ Page {
         mainPage.syncingGridSelection = true
         pcGrid.clearSelection()
         pcGrid.select([ index ], true)
+        pcGrid.scrollToItem([ index ], ScrollAnimation.None)
         mainPage.syncingGridSelection = false
         var selected = mainPage.indexFromIndexPath(pcGrid.selected())
         profileStore.log("profile_grid_select_sync index=" + index +
@@ -982,15 +1014,15 @@ Page {
     }
 
     function currentGridProfileIndex() {
-        var selected = mainPage.indexFromIndexPath(pcGrid.selected())
-        if (selected >= 0) {
-            return selected
-        }
         if (mainPage.isValidProfileIndex(mainPage.focusedProfileIndex)) {
             return mainPage.focusedProfileIndex
         }
         if (mainPage.isValidProfileIndex(mainPage.selectedProfileIndex)) {
             return mainPage.selectedProfileIndex
+        }
+        var selected = mainPage.indexFromIndexPath(pcGrid.selected())
+        if (selected >= 0) {
+            return selected
         }
         return pcModel.size() === 1 ? 0 : -1
     }
