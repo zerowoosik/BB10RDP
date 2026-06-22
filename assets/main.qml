@@ -9,7 +9,9 @@ Page {
     property int selectedProfileIndex: -1
     property int editingProfileIndex: -1
     property int deleteProfileIndex: -1
+    property int profileMenuProfileIndex: -1
     property int profileMenuFocusIndex: -1
+    property int profileMenuWidth: 448
     property int touchSelectOnlyIndex: -1
     property bool syncingGridSelection: false
     property bool profileMenuSelectionArmed: false
@@ -29,13 +31,15 @@ Page {
         visibility: ChromeVisibility.Hidden
     }
 
-    actionBarVisibility: mainPage.rdpViewVisible ? ChromeVisibility.Hidden : ChromeVisibility.Visible
+    actionBarVisibility: mainPage.rdpViewVisible || mainPage.profileMenuOpen ?
+                         ChromeVisibility.Hidden : ChromeVisibility.Visible
     actionBarAutoHideBehavior: ActionBarAutoHideBehavior.Disabled
 
     actions: [
         ActionItem {
             title: ""
             imageSource: "asset:///icons/ic_add.png"
+            enabled: !mainPage.profileMenuOpen
             ActionBar.placement: ActionBarPlacement.Signature
 
             onTriggered: {
@@ -45,6 +49,7 @@ Page {
         ActionItem {
             title: "Menu"
             imageSource: "asset:///icons/ic_menu.png"
+            enabled: !mainPage.profileMenuOpen
             ActionBar.placement: ActionBarPlacement.OnBar
 
             onTriggered: {
@@ -102,6 +107,51 @@ Page {
                         rightPadding: 10
                         topPadding: 10
                         bottomPadding: 8
+
+                        contextActions: [
+                            ActionSet {
+                                title: ListItemData.name
+                                subtitle: ListItemData.hostLine
+
+                                ActionItem {
+                                    title: "Modify"
+                                    imageSource: "asset:///icons/ic_modify.png"
+
+                                    onTriggered: {
+                                        var page = cardRoot.ListItem.view.pageRoot
+                                        var index = cardRoot.ownIndex()
+                                        page.openModifySheetForIndex(index)
+                                    }
+                                }
+
+                                DeleteActionItem {
+                                    title: "Delete"
+                                    imageSource: "asset:///icons/ic_delete.png"
+
+                                    onTriggered: {
+                                        var page = cardRoot.ListItem.view.pageRoot
+                                        var index = cardRoot.ownIndex()
+                                        page.confirmDeleteProfileAtIndex(index)
+                                    }
+                                }
+                            }
+                        ]
+
+                        contextMenuHandler: ContextMenuHandler {
+                            onPopulating: {
+                                var page = cardRoot.ListItem.view.pageRoot
+                                var index = cardRoot.ownIndex()
+                                if (page.isValidProfileIndex(index)) {
+                                    page.touchSelectOnlyIndex = -1
+                                    page.setFocusedProfileIndex(index)
+                                    profileStore.log("profile_context_menu_populating index=" +
+                                                     index + " name=\"" +
+                                                     pcModel.value(index).name + "\"")
+                                } else {
+                                    event.abort()
+                                }
+                            }
+                        }
 
                         function ownIndex() {
                             if (cardRoot.ListItem.indexPath &&
@@ -193,7 +243,9 @@ Page {
             }
 
             onActivationChanged: {
-                if (active && indexPath.length > 0) {
+                if (indexPath.length > 0 && !mainPage.syncingGridSelection) {
+                    profileStore.log("profile_grid_activation_event index=" +
+                                     Number(indexPath[0]))
                     mainPage.setFocusedProfileIndex(indexPath[0])
                 }
             }
@@ -281,10 +333,10 @@ Page {
                 id: profileMenuPanel
                 horizontalAlignment: HorizontalAlignment.Right
                 verticalAlignment: VerticalAlignment.Fill
-                preferredWidth: 360
-                minWidth: 360
-                maxWidth: 360
-                topPadding: 54
+                preferredWidth: mainPage.profileMenuWidth
+                minWidth: mainPage.profileMenuWidth
+                maxWidth: mainPage.profileMenuWidth
+                topPadding: 0
                 background: Color.Black
 
                 layout: StackLayout {
@@ -292,10 +344,10 @@ Page {
                 }
 
                 Label {
-                    text: mainPage.selectedProfileName()
+                    text: mainPage.profileMenuProfileName()
                     leftMargin: 18
                     rightMargin: 18
-                    preferredWidth: 324
+                    preferredWidth: mainPage.profileMenuWidth - 36
                     topMargin: 12
                     bottomMargin: 10
                     multiline: false
@@ -314,9 +366,9 @@ Page {
                     verticalAlignment: VerticalAlignment.Top
                     leftPadding: 0
                     rightPadding: 0
-                    preferredWidth: 360
-                    minWidth: 360
-                    maxWidth: 360
+                    preferredWidth: mainPage.profileMenuWidth
+                    minWidth: mainPage.profileMenuWidth
+                    maxWidth: mainPage.profileMenuWidth
                     preferredHeight: 176
 
                     layout: StackListLayout {
@@ -338,9 +390,9 @@ Page {
                                 id: menuItemRoot
                                 horizontalAlignment: HorizontalAlignment.Fill
                                 preferredHeight: 88
-                                preferredWidth: 360
-                                minWidth: 360
-                                maxWidth: 360
+                                preferredWidth: menuItemRoot.ListItem.view.pageRoot.profileMenuWidth
+                                minWidth: menuItemRoot.ListItem.view.pageRoot.profileMenuWidth
+                                maxWidth: menuItemRoot.ListItem.view.pageRoot.profileMenuWidth
                                 background: menuItemRoot.ListItem.view.pageRoot.profileMenuFocusIndex ===
                                             Number(menuItemRoot.ListItem.indexPath[0]) ?
                                             Color.create("#0b83a8") : Color.Black
@@ -351,9 +403,9 @@ Page {
                                 Container {
                                     horizontalAlignment: HorizontalAlignment.Left
                                     verticalAlignment: VerticalAlignment.Bottom
-                                    preferredWidth: 360
-                                    minWidth: 360
-                                    maxWidth: 360
+                                    preferredWidth: menuItemRoot.ListItem.view.pageRoot.profileMenuWidth
+                                    minWidth: menuItemRoot.ListItem.view.pageRoot.profileMenuWidth
+                                    maxWidth: menuItemRoot.ListItem.view.pageRoot.profileMenuWidth
                                     preferredHeight: 1
                                     background: Color.create("#202020")
                                 }
@@ -361,9 +413,9 @@ Page {
                                 Container {
                                     horizontalAlignment: HorizontalAlignment.Left
                                     verticalAlignment: VerticalAlignment.Center
-                                    preferredWidth: 360
-                                    minWidth: 360
-                                    maxWidth: 360
+                                    preferredWidth: menuItemRoot.ListItem.view.pageRoot.profileMenuWidth
+                                    minWidth: menuItemRoot.ListItem.view.pageRoot.profileMenuWidth
+                                    maxWidth: menuItemRoot.ListItem.view.pageRoot.profileMenuWidth
                                     leftPadding: 18
                                     rightPadding: 18
 
@@ -786,6 +838,7 @@ Page {
         pcModel.clear()
         mainPage.focusedProfileIndex = -1
         mainPage.selectedProfileIndex = -1
+        mainPage.profileMenuProfileIndex = -1
         mainPage.profileMenuFocusIndex = -1
         mainPage.touchSelectOnlyIndex = -1
         mainPage.profileMenuSelectionArmed = false
@@ -929,28 +982,38 @@ Page {
     }
 
     function currentGridProfileIndex() {
+        var selected = mainPage.indexFromIndexPath(pcGrid.selected())
+        if (selected >= 0) {
+            return selected
+        }
         if (mainPage.isValidProfileIndex(mainPage.focusedProfileIndex)) {
             return mainPage.focusedProfileIndex
         }
         if (mainPage.isValidProfileIndex(mainPage.selectedProfileIndex)) {
             return mainPage.selectedProfileIndex
         }
-        var selected = mainPage.indexFromIndexPath(pcGrid.selected())
-        if (selected >= 0) {
-            return selected
-        }
         return pcModel.size() === 1 ? 0 : -1
     }
 
-    function ensureMenuProfileSelected() {
-        var index = mainPage.currentGridProfileIndex()
+    function resolveMenuProfileIndex(index) {
+        if (mainPage.isValidProfileIndex(index)) {
+            return Number(index)
+        }
+        return mainPage.currentGridProfileIndex()
+    }
+
+    function ensureMenuProfileSelected(index) {
+        index = mainPage.resolveMenuProfileIndex(index)
         if (index < 0) {
             profileStore.log("profile_menu_no_target focused=" +
                              mainPage.focusedProfileIndex +
-                             " selected=" + mainPage.selectedProfileIndex)
+                             " selected=" + mainPage.selectedProfileIndex +
+                             " grid_selected=" +
+                             mainPage.indexFromIndexPath(pcGrid.selected()))
             return false
         }
 
+        mainPage.profileMenuProfileIndex = index
         mainPage.setFocusedProfileIndex(index)
         profileStore.log("profile_menu_target index=" + index +
                          " name=\"" + pcModel.value(index).name + "\"")
@@ -958,14 +1021,21 @@ Page {
     }
 
     function hasMenuProfile() {
-        return mainPage.isValidProfileIndex(mainPage.selectedProfileIndex)
+        return mainPage.isValidProfileIndex(mainPage.profileMenuProfileIndex)
     }
 
-    function selectedProfileName() {
+    function profileNameAt(index) {
+        if (!mainPage.isValidProfileIndex(index)) {
+            return ""
+        }
+        return pcModel.value(index).name
+    }
+
+    function profileMenuProfileName() {
         if (!mainPage.hasMenuProfile()) {
             return ""
         }
-        return pcModel.value(mainPage.selectedProfileIndex).name
+        return mainPage.profileNameAt(mainPage.profileMenuProfileIndex)
     }
 
     function populateProfileMenuModel() {
@@ -993,12 +1063,16 @@ Page {
     }
 
     function openProfileMenu() {
+        mainPage.openProfileMenuForIndex(-1)
+    }
+
+    function openProfileMenuForIndex(index) {
         if (mainPage.profileMenuOpen) {
             mainPage.closeProfileMenu()
             return
         }
 
-        if (mainPage.rdpViewVisible || !mainPage.ensureMenuProfileSelected()) {
+        if (mainPage.rdpViewVisible || !mainPage.ensureMenuProfileSelected(index)) {
             return
         }
 
@@ -1008,8 +1082,8 @@ Page {
         mainPage.profileMenuOpen = true
         profileMenuFocusTimer.restart()
         profileMenuSelectionArmTimer.restart()
-        profileStore.log("profile_menu_open index=" + mainPage.selectedProfileIndex +
-                         " name=\"" + mainPage.selectedProfileName() + "\"")
+        profileStore.log("profile_menu_open index=" + mainPage.profileMenuProfileIndex +
+                         " name=\"" + mainPage.profileMenuProfileName() + "\"")
     }
 
     function closeProfileMenu(restoreGridFocus) {
@@ -1018,6 +1092,7 @@ Page {
         }
 
         mainPage.profileMenuOpen = false
+        mainPage.profileMenuProfileIndex = -1
         mainPage.profileMenuFocusIndex = -1
         mainPage.profileMenuSelectionArmed = false
         profileMenuSelectionArmTimer.stop()
@@ -1039,9 +1114,9 @@ Page {
 
     function activateProfileMenuAction(action) {
         if (action === "modify") {
-            mainPage.openModifySheetForSelectedProfile()
+            mainPage.openModifySheetForIndex(mainPage.profileMenuProfileIndex)
         } else if (action === "delete") {
-            mainPage.confirmDeleteSelectedProfile()
+            mainPage.confirmDeleteProfileAtIndex(mainPage.profileMenuProfileIndex)
         }
     }
 
@@ -1122,6 +1197,7 @@ Page {
         rdpController.setViewOpen(false)
         mainPage.rdpViewVisible = false
         mainPage.profileMenuOpen = false
+        mainPage.profileMenuProfileIndex = -1
         pcGrid.requestFocus()
     }
 
@@ -1260,18 +1336,24 @@ Page {
         serverField.requestFocus()
     }
 
-    function openModifySheetForSelectedProfile() {
-        if (mainPage.rdpViewVisible || !mainPage.ensureMenuProfileSelected()) {
+    function openModifySheetForIndex(index) {
+        index = mainPage.resolveMenuProfileIndex(index)
+        if (mainPage.rdpViewVisible || !mainPage.isValidProfileIndex(index)) {
             return
         }
 
-        mainPage.editingProfileIndex = mainPage.selectedProfileIndex
+        mainPage.setFocusedProfileIndex(index)
+        mainPage.editingProfileIndex = index
         mainPage.fillAddFields(pcModel.value(mainPage.editingProfileIndex))
         mainPage.closeProfileMenu(false)
         profileStore.log("modify_sheet_open index=" + mainPage.editingProfileIndex +
-                         " name=\"" + mainPage.selectedProfileName() + "\"")
+                         " name=\"" + mainPage.profileNameAt(index) + "\"")
         addSheet.open()
         serverField.requestFocus()
+    }
+
+    function openModifySheetForSelectedProfile() {
+        mainPage.openModifySheetForIndex(mainPage.currentGridProfileIndex())
     }
 
     function submitProfile() {
@@ -1321,18 +1403,24 @@ Page {
         pcGrid.requestFocus()
     }
 
-    function confirmDeleteSelectedProfile() {
-        if (!mainPage.ensureMenuProfileSelected()) {
+    function confirmDeleteProfileAtIndex(index) {
+        index = mainPage.resolveMenuProfileIndex(index)
+        if (!mainPage.isValidProfileIndex(index)) {
             return
         }
 
-        mainPage.deleteProfileIndex = mainPage.selectedProfileIndex
+        mainPage.setFocusedProfileIndex(index)
+        mainPage.deleteProfileIndex = index
         deleteProfileDialog.body = pcModel.value(mainPage.deleteProfileIndex).name +
                                    "\uc744 \uc0ad\uc81c\ud558\uc2dc\uaca0\uc2b5\ub2c8\uae4c?"
         mainPage.closeProfileMenu(false)
         profileStore.log("profile_delete_confirm index=" + mainPage.deleteProfileIndex +
                          " name=\"" + pcModel.value(mainPage.deleteProfileIndex).name + "\"")
         deleteProfileDialog.show()
+    }
+
+    function confirmDeleteSelectedProfile() {
+        mainPage.confirmDeleteProfileAtIndex(mainPage.currentGridProfileIndex())
     }
 
     function deleteProfileAt(index) {
@@ -1349,6 +1437,7 @@ Page {
         } else {
             mainPage.focusedProfileIndex = -1
             mainPage.selectedProfileIndex = -1
+            mainPage.profileMenuProfileIndex = -1
             mainPage.profileMenuOpen = false
         }
         mainPage.saveProfiles()
@@ -1368,6 +1457,7 @@ Page {
                 rdpController.setViewOpen(false)
                 mainPage.rdpViewVisible = false
                 mainPage.profileMenuOpen = false
+                mainPage.profileMenuProfileIndex = -1
                 mainPage.profileMenuFocusIndex = -1
                 mainPage.profileMenuSelectionArmed = false
                 pcGrid.requestFocus()
