@@ -1276,12 +1276,11 @@ bool RdpController::handleBackRequest()
 
     if (!m_hasFrame) {
         const RdpClientState state = rdp_client_get_state(m_client, 0, 0);
-        if (state == RDP_CLIENT_STATE_CONNECTING) {
-            debugLog(QString::fromLatin1("back_action_cancel_connecting"));
-            disconnectSession();
-            emit closeViewRequested();
-            return true;
-        }
+        debugLog(QString::fromLatin1("back_action_cancel_before_frame state=%1")
+                 .arg(static_cast<int>(state)));
+        disconnectSession();
+        emit closeViewRequested();
+        return true;
     }
 
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();

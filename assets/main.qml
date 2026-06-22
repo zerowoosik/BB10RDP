@@ -777,25 +777,6 @@ Page {
             }
 
             Container {
-                visible: rdpController.backPromptVisible
-                horizontalAlignment: HorizontalAlignment.Center
-                verticalAlignment: VerticalAlignment.Top
-                topPadding: 14
-                leftPadding: 14
-                rightPadding: 14
-                preferredHeight: 42
-                background: Color.create("#101820")
-
-                Label {
-                    text: rdpController.backPrompt
-                    horizontalAlignment: HorizontalAlignment.Center
-                    verticalAlignment: VerticalAlignment.Center
-                    textStyle.color: Color.White
-                    textStyle.fontSize: FontSize.Small
-                }
-            }
-
-            Container {
                 visible: !rdpController.hasFrame
                 horizontalAlignment: HorizontalAlignment.Center
                 verticalAlignment: VerticalAlignment.Center

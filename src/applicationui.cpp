@@ -1101,11 +1101,17 @@ void ApplicationUI::showBackPromptToast(const QString& text)
 
     if (!m_backToast) {
         m_backToast = new bb::system::SystemToast(this);
+        m_backToast->setAutoUpdateEnabled(true);
     }
 
+    const bool firstShow = m_lastBackToastText.isEmpty();
     m_lastBackToastText = text;
     m_backToast->setBody(text);
-    m_backToast->show();
+    if (firstShow) {
+        m_backToast->show();
+    } else {
+        m_backToast->update();
+    }
     if (m_profileStore) {
         m_profileStore->log(QString::fromLatin1("back_prompt_toast_shown text=\"%1\"")
                             .arg(text));
@@ -1115,6 +1121,12 @@ void ApplicationUI::showBackPromptToast(const QString& text)
 void ApplicationUI::updateBackPromptToast()
 {
     if (!m_rdpController || !m_rdpController->backPromptVisible()) {
+        if (m_backToast && !m_lastBackToastText.isEmpty()) {
+            m_backToast->cancel();
+            if (m_profileStore) {
+                m_profileStore->log(QString::fromLatin1("back_prompt_toast_cancelled"));
+            }
+        }
         m_lastBackToastText.clear();
         return;
     }
