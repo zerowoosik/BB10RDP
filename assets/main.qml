@@ -186,6 +186,8 @@ Page {
 
             onSelectionChanged: {
                 if (selected && indexPath.length > 0 && !mainPage.syncingGridSelection) {
+                    profileStore.log("profile_grid_selection_event index=" +
+                                     Number(indexPath[0]) + " source=cascades")
                     mainPage.setFocusedProfileIndex(indexPath[0])
                 }
             }
@@ -857,6 +859,9 @@ Page {
         pcGrid.clearSelection()
         pcGrid.select([ index ], true)
         mainPage.syncingGridSelection = false
+        var selected = mainPage.indexFromIndexPath(pcGrid.selected())
+        profileStore.log("profile_grid_select_sync index=" + index +
+                         " selected=" + selected)
     }
 
     function setFocusedProfileIndex(index) {
