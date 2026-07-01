@@ -33,6 +33,9 @@ namespace
     const int kClickMoveThresholdPixels = 16;
     const float kTouchpadScrollStepPixels = 64.0f;
     const float kQmlScrollScale = 2.5f;
+    const int kQmlScrollBeginEventType = 9201;
+    const int kQmlScrollMoveEventType = 9202;
+    const int kQmlScrollEndEventType = 9203;
     const int kTouchpadWheelRotation = 0x78;
     const int kLongPressMs = 600;
     const int kTouchMoveLogModulo = 180;
@@ -405,12 +408,9 @@ bool RdpController::connectToProfile(const QVariant& profile)
     m_frameGeneration = 0;
     m_frameWidth = 0;
     m_frameHeight = 0;
-    m_pendingPointerMove = false;
-    m_lastPointerMoveMs = 0;
+    clearPendingPointerMove();
     m_inputIgnoredLogCounter = 0;
-    resetPointerGesture();
-    resetScreenScroll();
-    resetKeyboardState();
+    resetPointerScrollKeyboardState();
     m_pointerInitialized = false;
     m_pointerVisible = false;
     emit pointerChanged();
@@ -473,11 +473,8 @@ void RdpController::disconnectSession()
     flushPendingPointerMove(true);
     finishLeftDrag(QString::fromLatin1("disconnect"));
     releaseActiveRemoteModifiers();
-    resetPointerGesture();
-    resetScreenScroll();
-    resetKeyboardState();
-    m_pendingPointerMove = false;
-    m_lastPointerMoveMs = 0;
+    resetPointerScrollKeyboardState();
+    clearPendingPointerMove();
 
     if (m_client) {
         setStatus(QString::fromLatin1("Disconnecting"));
@@ -488,10 +485,7 @@ void RdpController::disconnectSession()
     setActive(false);
     clearFrame();
     setViewOpen(false);
-    m_backPromptDeadlineMs = 0;
-    m_lastBackRequestMs = 0;
-    m_backPromptTimer.stop();
-    emit backPromptChanged();
+    resetBackPromptState();
     setStatus(QString::fromLatin1("Disconnected"));
 }
 
@@ -523,18 +517,18 @@ void RdpController::qmlPointerCancel()
 
 void RdpController::qmlScrollBegin(float x, float y)
 {
-    screenScrollBegin(2, x, y, 9201);
+    screenScrollBegin(2, x, y, kQmlScrollBeginEventType);
 }
 
 void RdpController::qmlScrollMove(float deltaX, float deltaY)
 {
     screenScrollMove(deltaX * kQmlScrollScale,
-                     -deltaY * kQmlScrollScale, 2, 9202);
+                     -deltaY * kQmlScrollScale, 2, kQmlScrollMoveEventType);
 }
 
 void RdpController::qmlScrollEnd()
 {
-    screenScrollEnd(0, 9203);
+    screenScrollEnd(0, kQmlScrollEndEventType);
 }
 
 void RdpController::pointerDown(float localX, float localY, float viewWidth, float viewHeight)
@@ -1835,15 +1829,9 @@ void RdpController::poll()
             setActive(false);
             clearFrame();
             setViewOpen(false);
-            resetPointerGesture();
-            resetScreenScroll();
-            resetKeyboardState();
-            m_pendingPointerMove = false;
-            m_lastPointerMoveMs = 0;
-            m_backPromptDeadlineMs = 0;
-            m_lastBackRequestMs = 0;
-            m_backPromptTimer.stop();
-            emit backPromptChanged();
+            resetPointerScrollKeyboardState();
+            clearPendingPointerMove();
+            resetBackPromptState();
             debugLog(QString::fromLatin1("rdp_session_joined state=%1 status=\"%2\"")
                      .arg(static_cast<int>(state))
                      .arg(QString::fromUtf8(statusBuffer)));
@@ -1884,8 +1872,7 @@ void RdpController::clearFrame()
     m_frameGeneration = 0;
     m_frameWidth = 0;
     m_frameHeight = 0;
-    m_pendingPointerMove = false;
-    m_lastPointerMoveMs = 0;
+    clearPendingPointerMove();
     if (nativeViewReady()) {
         m_nativeView->clearFrame();
     }
@@ -1951,6 +1938,27 @@ bool RdpController::ensurePointerInitialized()
     }
 
     return true;
+}
+
+void RdpController::clearPendingPointerMove()
+{
+    m_pendingPointerMove = false;
+    m_lastPointerMoveMs = 0;
+}
+
+void RdpController::resetPointerScrollKeyboardState()
+{
+    resetPointerGesture();
+    resetScreenScroll();
+    resetKeyboardState();
+}
+
+void RdpController::resetBackPromptState()
+{
+    m_backPromptDeadlineMs = 0;
+    m_lastBackRequestMs = 0;
+    m_backPromptTimer.stop();
+    emit backPromptChanged();
 }
 
 void RdpController::resetPointerGesture()

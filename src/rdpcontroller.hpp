@@ -133,6 +133,9 @@ private:
     int pointerFrameWidth() const;
     int pointerFrameHeight() const;
     bool ensurePointerInitialized();
+    void clearPendingPointerMove();
+    void resetPointerScrollKeyboardState();
+    void resetBackPromptState();
     void resetPointerGesture();
     void setPointerFrame(float x, float y, bool notify);
     void applyPointerDelta(float deltaX, float deltaY);

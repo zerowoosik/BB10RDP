@@ -547,6 +547,8 @@ Page {
             Container {
                 id: rdpFocusSink
                 objectName: "rdpFocusSink"
+                // Invisible focus target that keeps hardware keys and trackpad
+                // events routed while the native RDP screen window renders frames.
                 horizontalAlignment: HorizontalAlignment.Left
                 verticalAlignment: VerticalAlignment.Top
                 preferredWidth: 1

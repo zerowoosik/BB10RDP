@@ -57,6 +57,8 @@ namespace
     const float kPhysicalTrackpadDigitalStep = 8.0f;
     const float kHomeTrackpadNavThreshold = 6.0f;
     const int kPostRdpBackSuppressMs = 1500;
+    // Keep the Cascades/QML input path as the primary Q20 path; the screen
+    // bridges are fallback/native-window companions and can double-route input.
     const bool kUseCascadesInputOverlay = true;
     const bool kUseNativeRdpInputBridge = false;
     const bool kEnableNativeRdpViewInputBridge = true;
@@ -837,6 +839,8 @@ ApplicationUI::ApplicationUI() :
         Container* rdpTouchSurface =
                 root->findChild<Container*>(QLatin1String("rdpTouchSurface"));
         if (rdpView && kUseCascadesInputOverlay) {
+            // Hardware trackpad focus can land on the RDP container, the touch
+            // overlay, or the invisible key sink depending on native-window focus.
             m_rdpTrackpadHandler = addTrackpadHandler(rdpView, m_rdpController,
                                                       ConsumeTrackpadEvent::Any);
             const bool focusTrackpad = addTrackpadHandler(rdpFocusSink, m_rdpController,
