@@ -107,6 +107,7 @@ private slots:
     void poll();
     void triggerLongPress();
     void updateBackPrompt();
+    void retryReconnect();
     void handleTrackpad(bb::cascades::TrackpadEvent* event);
     void handleKeyPressed(bb::cascades::KeyEvent* event);
     void handleKeyReleased(bb::cascades::KeyEvent* event);
@@ -127,6 +128,7 @@ private:
 
     void setStatus(const QString& status);
     void setActive(bool active);
+    bool startConnection(const QVariant& profile);
     void clearFrame();
     bool inputReady() const;
     void logInputIgnored(const QString& source);
@@ -181,6 +183,9 @@ private:
     bool releaseRemoteAltTabHold();
     bool sendShiftedReturn();
     void handleKeyInput(const KeyInput& input);
+    void resetReconnectState();
+    bool scheduleReconnect(const QString& reason);
+    bool shouldReconnectAfterExit(RdpClientState state, const QString& status) const;
     bool mapKeyToScancode(int key, unsigned int* scancode, bool* extended) const;
     bool asciiKeyToScancode(int key, unsigned int* scancode, bool* shift) const;
     bool sendScancode(unsigned int scancode, bool extended);
@@ -255,6 +260,11 @@ private:
     qint64 m_lastBackRequestMs;
     QTimer m_longPressTimer;
     QTimer m_backPromptTimer;
+    QTimer m_reconnectTimer;
+    QVariant m_reconnectProfile;
+    int m_reconnectAttempts;
+    bool m_reconnectPending;
+    bool m_sessionEstablished;
 };
 
 #endif

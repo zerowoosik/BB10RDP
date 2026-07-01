@@ -43,6 +43,8 @@ namespace
     const int kBackPromptMs = 3000;
     const int kBackPromptTickMs = 250;
     const int kBackDuplicateSuppressMs = 800;
+    const int kReconnectMaxAttempts = 3;
+    const int kReconnectDelayMs[] = { 1200, 3000, 6000 };
     const int kBb10KeycodeSym = KEYCODE_PC_KEYS + 0xd3;
     const int kBb10CascadesSymKey = 0x00d3;
     const int kBb10CascadesLeftShiftKey = 0x00e1;
@@ -68,6 +70,14 @@ namespace
         bool ok = false;
         const int value = map.value(QString::fromLatin1(key)).toString().toInt(&ok);
         return ok ? value : fallback;
+    }
+
+    int reconnectDelayMs(int attempt)
+    {
+        const int count = static_cast<int>(sizeof(kReconnectDelayMs) /
+                                           sizeof(kReconnectDelayMs[0]));
+        const int index = qBound(0, attempt - 1, count - 1);
+        return kReconnectDelayMs[index];
     }
 
     int normalizeAsciiKey(int key)
@@ -212,7 +222,10 @@ RdpController::RdpController(QObject* parent)
       m_lastModifierAltActive(false),
       m_lastModifierSymActive(false),
       m_backPromptDeadlineMs(0),
-      m_lastBackRequestMs(0)
+      m_lastBackRequestMs(0),
+      m_reconnectAttempts(0),
+      m_reconnectPending(false),
+      m_sessionEstablished(false)
 {
     m_pollTimer.setInterval(kPollMs);
     QObject::connect(&m_pollTimer, SIGNAL(timeout()), this, SLOT(poll()));
@@ -221,6 +234,8 @@ RdpController::RdpController(QObject* parent)
     QObject::connect(&m_longPressTimer, SIGNAL(timeout()), this, SLOT(triggerLongPress()));
     m_backPromptTimer.setInterval(kBackPromptTickMs);
     QObject::connect(&m_backPromptTimer, SIGNAL(timeout()), this, SLOT(updateBackPrompt()));
+    m_reconnectTimer.setSingleShot(true);
+    QObject::connect(&m_reconnectTimer, SIGNAL(timeout()), this, SLOT(retryReconnect()));
     std::memset(m_altSymbolCache, 0, sizeof(m_altSymbolCache));
     setStatus(QString::fromLatin1("Idle"));
 }
@@ -376,6 +391,13 @@ QString RdpController::backPrompt() const
 
 bool RdpController::connectToProfile(const QVariant& profile)
 {
+    resetReconnectState();
+    m_reconnectProfile = profile;
+    return startConnection(profile);
+}
+
+bool RdpController::startConnection(const QVariant& profile)
+{
     if (!m_client) {
         setStatus(QString::fromLatin1("RDP client is not available"));
         return false;
@@ -411,16 +433,26 @@ bool RdpController::connectToProfile(const QVariant& profile)
     clearPendingPointerMove();
     m_inputIgnoredLogCounter = 0;
     resetPointerScrollKeyboardState();
+    m_sessionEstablished = false;
     m_pointerInitialized = false;
     m_pointerVisible = false;
     emit pointerChanged();
     clearFrame();
-    setStatus(QString::fromLatin1("Connecting to %1:%2").arg(host).arg(config.port));
-    debugLog(QString::fromLatin1("rdp_connect_requested host=\"%1\" port=%2 user_set=%3 scale=%4")
+    if (m_reconnectAttempts > 0) {
+        setStatus(QString::fromLatin1("Reconnecting (%1/%2) to %3:%4")
+                  .arg(m_reconnectAttempts)
+                  .arg(kReconnectMaxAttempts)
+                  .arg(host)
+                  .arg(config.port));
+    } else {
+        setStatus(QString::fromLatin1("Connecting to %1:%2").arg(host).arg(config.port));
+    }
+    debugLog(QString::fromLatin1("rdp_connect_requested host=\"%1\" port=%2 user_set=%3 scale=%4 reconnect_attempt=%5")
              .arg(host)
              .arg(config.port)
              .arg(config.username[0] ? QLatin1String("yes") : QLatin1String("no"))
-             .arg(config.scale));
+             .arg(config.scale)
+             .arg(m_reconnectAttempts));
 
     if (!rdp_client_start(m_client, &config)) {
         setActive(false);
@@ -469,6 +501,7 @@ bool RdpController::requestBack()
 
 void RdpController::disconnectSession()
 {
+    resetReconnectState();
     m_pollTimer.stop();
     flushPendingPointerMove(true);
     finishLeftDrag(QString::fromLatin1("disconnect"));
@@ -1264,6 +1297,10 @@ void RdpController::updateModifierState(int keycap, int key, bool pressed, bool 
 bool RdpController::handleBackRequest()
 {
     if (!m_active) {
+        if (m_reconnectPending || m_reconnectTimer.isActive()) {
+            debugLog(QString::fromLatin1("back_action_cancel_reconnect"));
+            disconnectSession();
+        }
         emit closeViewRequested();
         return true;
     }
@@ -1734,6 +1771,10 @@ void RdpController::poll()
     char statusBuffer[256] = { 0 };
     const RdpClientState state = rdp_client_get_state(m_client, statusBuffer, sizeof(statusBuffer));
     setStatus(QString::fromUtf8(statusBuffer));
+    if (state == RDP_CLIENT_STATE_CONNECTED && !m_sessionEstablished) {
+        m_sessionEstablished = true;
+        debugLog(QString::fromLatin1("rdp_session_established state=connected"));
+    }
 
     const unsigned char* pixels = 0;
     int width = 0;
@@ -1798,6 +1839,14 @@ void RdpController::poll()
         m_frameWidth = width;
         m_frameHeight = height;
         m_hasFrame = true;
+        if (firstFrame && m_reconnectAttempts > 0) {
+            m_reconnectAttempts = 0;
+            debugLog(QString::fromLatin1("reconnect_confirmed_first_frame"));
+        }
+        if (!m_sessionEstablished) {
+            m_sessionEstablished = true;
+            debugLog(QString::fromLatin1("rdp_session_established state=frame"));
+        }
         ensurePointerInitialized();
         if (nativeRendered && nativeViewReady()) {
             m_nativeView->setPointer(m_pointerX, m_pointerY, m_pointerVisible);
@@ -1825,21 +1874,53 @@ void RdpController::poll()
     if (state == RDP_CLIENT_STATE_DISCONNECTED || state == RDP_CLIENT_STATE_FAILED) {
         if (rdp_client_try_join(m_client)) {
             const bool closeView = m_viewOpen;
+            const QString finalStatus = QString::fromUtf8(statusBuffer);
+            const bool reconnect = shouldReconnectAfterExit(state, finalStatus);
             m_pollTimer.stop();
             setActive(false);
-            clearFrame();
-            setViewOpen(false);
             resetPointerScrollKeyboardState();
             clearPendingPointerMove();
             resetBackPromptState();
             debugLog(QString::fromLatin1("rdp_session_joined state=%1 status=\"%2\"")
                      .arg(static_cast<int>(state))
-                     .arg(QString::fromUtf8(statusBuffer)));
+                     .arg(finalStatus));
+            if (reconnect && scheduleReconnect(finalStatus)) {
+                return;
+            }
+            clearFrame();
+            setViewOpen(false);
             if (closeView) {
                 debugLog(QString::fromLatin1("rdp_session_closed_view state=%1")
                          .arg(static_cast<int>(state)));
                 emit closeViewRequested();
             }
+        }
+    }
+}
+
+void RdpController::retryReconnect()
+{
+    if (!m_reconnectPending) {
+        return;
+    }
+
+    m_reconnectPending = false;
+    if (!m_viewOpen || m_reconnectProfile.isNull()) {
+        debugLog(QString::fromLatin1("reconnect_retry_cancelled view_open=%1 profile_set=%2")
+                 .arg(m_viewOpen ? QLatin1String("true") : QLatin1String("false"))
+                 .arg(m_reconnectProfile.isNull() ? QLatin1String("false") :
+                                                     QLatin1String("true")));
+        return;
+    }
+
+    debugLog(QString::fromLatin1("reconnect_retry_start attempt=%1/%2")
+             .arg(m_reconnectAttempts)
+             .arg(kReconnectMaxAttempts));
+    if (!startConnection(m_reconnectProfile)) {
+        setActive(false);
+        if (!scheduleReconnect(QString::fromLatin1("Could not restart RDP session"))) {
+            setStatus(QString::fromLatin1("Reconnect failed"));
+            emit closeViewRequested();
         }
     }
 }
@@ -1959,6 +2040,61 @@ void RdpController::resetBackPromptState()
     m_lastBackRequestMs = 0;
     m_backPromptTimer.stop();
     emit backPromptChanged();
+}
+
+void RdpController::resetReconnectState()
+{
+    m_reconnectTimer.stop();
+    m_reconnectProfile = QVariant();
+    m_reconnectAttempts = 0;
+    m_reconnectPending = false;
+    m_sessionEstablished = false;
+}
+
+bool RdpController::scheduleReconnect(const QString& reason)
+{
+    if (!m_viewOpen || m_reconnectProfile.isNull() ||
+            m_reconnectAttempts >= kReconnectMaxAttempts) {
+        debugLog(QString::fromLatin1("reconnect_not_scheduled view_open=%1 profile_set=%2 attempts=%3/%4 reason=\"%5\"")
+                 .arg(m_viewOpen ? QLatin1String("true") : QLatin1String("false"))
+                 .arg(m_reconnectProfile.isNull() ? QLatin1String("false") :
+                                                     QLatin1String("true"))
+                 .arg(m_reconnectAttempts)
+                 .arg(kReconnectMaxAttempts)
+                 .arg(reason));
+        return false;
+    }
+
+    ++m_reconnectAttempts;
+    const int delayMs = reconnectDelayMs(m_reconnectAttempts);
+    m_reconnectPending = true;
+    m_reconnectTimer.start(delayMs);
+    setStatus(QString::fromLatin1("Connection lost. Reconnecting %1/%2 in %3s")
+              .arg(m_reconnectAttempts)
+              .arg(kReconnectMaxAttempts)
+              .arg((delayMs + 999) / 1000));
+    debugLog(QString::fromLatin1("reconnect_scheduled attempt=%1/%2 delay_ms=%3 reason=\"%4\"")
+             .arg(m_reconnectAttempts)
+             .arg(kReconnectMaxAttempts)
+             .arg(delayMs)
+             .arg(reason));
+    return true;
+}
+
+bool RdpController::shouldReconnectAfterExit(RdpClientState state, const QString& status) const
+{
+    Q_UNUSED(state);
+
+    if (!m_viewOpen || m_reconnectProfile.isNull() ||
+            m_reconnectAttempts >= kReconnectMaxAttempts) {
+        return false;
+    }
+
+    if (!m_sessionEstablished && !m_hasFrame && m_reconnectAttempts == 0) {
+        return false;
+    }
+
+    return status != QString::fromLatin1("RemoteApp closed");
 }
 
 void RdpController::resetPointerGesture()
