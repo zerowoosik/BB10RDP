@@ -814,9 +814,11 @@ ApplicationUI::ApplicationUI() :
                          this, SLOT(onDeviceBackShortcut()));
         root->addShortcut(m_backShortcut);
 
-        // Let Cascades route the physical menu key to the native action bar.
-        // A custom shortcut here opens a separate QML menu and diverges from
-        // the three-dot overflow behavior.
+        m_menuShortcut = new DeviceShortcut(DeviceShortcuts::MenuTap, root);
+        m_menuShortcut->setEnabled(true);
+        QObject::connect(m_menuShortcut, SIGNAL(triggered()),
+                         this, SLOT(onDeviceMenuShortcut()));
+        root->addShortcut(m_menuShortcut);
 
         Container* rootContainer = root->findChild<Container*>(QLatin1String("rootContainer"));
         if (rootContainer && kUseCascadesInputOverlay) {

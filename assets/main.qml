@@ -31,13 +31,13 @@ Page {
         visibility: ChromeVisibility.Hidden
     }
 
-    actionBarVisibility: mainPage.rdpViewVisible || mainPage.profileMenuOpen ?
+    actionBarVisibility: mainPage.rdpViewVisible ?
                          ChromeVisibility.Hidden : ChromeVisibility.Visible
     actionBarAutoHideBehavior: ActionBarAutoHideBehavior.Disabled
 
     actions: [
         ActionItem {
-            title: "서버 추가"
+            title: ""
             imageSource: "asset:///icons/ic_add.png"
             enabled: !mainPage.profileMenuOpen
             ActionBar.placement: ActionBarPlacement.Signature
@@ -47,23 +47,13 @@ Page {
             }
         },
         ActionItem {
-            title: "Modify"
-            imageSource: "asset:///icons/ic_modify.png"
-            enabled: !mainPage.profileMenuOpen && pcModel.size() > 0
-            ActionBar.placement: ActionBarPlacement.InOverflow
+            title: "Menu"
+            imageSource: "asset:///icons/ic_menu.png"
+            enabled: !mainPage.profileMenuOpen
+            ActionBar.placement: ActionBarPlacement.OnBar
 
             onTriggered: {
-                mainPage.openModifySheetForSelectedProfile()
-            }
-        },
-        ActionItem {
-            title: "Delete"
-            imageSource: "asset:///icons/ic_delete.png"
-            enabled: !mainPage.profileMenuOpen && pcModel.size() > 0
-            ActionBar.placement: ActionBarPlacement.InOverflow
-
-            onTriggered: {
-                mainPage.confirmDeleteSelectedProfile()
+                mainPage.openProfileMenu()
             }
         }
     ]
@@ -122,6 +112,51 @@ Page {
                         rightPadding: 10
                         topPadding: 10
                         bottomPadding: 8
+
+                        contextActions: [
+                            ActionSet {
+                                title: ListItemData.name
+                                subtitle: ListItemData.hostLine
+
+                                ActionItem {
+                                    title: "Modify"
+                                    imageSource: "asset:///icons/ic_modify.png"
+
+                                    onTriggered: {
+                                        var page = cardRoot.ListItem.view.pageRoot
+                                        var index = cardRoot.ownIndex()
+                                        page.openModifySheetForIndex(index)
+                                    }
+                                }
+
+                                DeleteActionItem {
+                                    title: "Delete"
+                                    imageSource: "asset:///icons/ic_delete.png"
+
+                                    onTriggered: {
+                                        var page = cardRoot.ListItem.view.pageRoot
+                                        var index = cardRoot.ownIndex()
+                                        page.confirmDeleteProfileAtIndex(index)
+                                    }
+                                }
+                            }
+                        ]
+
+                        contextMenuHandler: ContextMenuHandler {
+                            onPopulating: {
+                                var page = cardRoot.ListItem.view.pageRoot
+                                var index = cardRoot.ownIndex()
+                                if (page.isValidProfileIndex(index)) {
+                                    page.touchSelectOnlyIndex = -1
+                                    page.setFocusedProfileIndex(index)
+                                    profileStore.log("profile_context_menu_populating index=" +
+                                                     index + " name=\"" +
+                                                     pcModel.value(index).name + "\"")
+                                } else {
+                                    event.abort()
+                                }
+                            }
+                        }
 
                         function ownIndex() {
                             if (cardRoot.ListItem.indexPath &&
