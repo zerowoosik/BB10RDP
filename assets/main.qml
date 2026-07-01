@@ -347,7 +347,17 @@ Page {
             layout: DockLayout {
             }
 
+            onVisibleChanged: {
+                if (visible) {
+                    profileMenuScrimFadeIn.stop()
+                    profileMenuPanelSlideIn.stop()
+                    profileMenuScrimFadeIn.play()
+                    profileMenuPanelSlideIn.play()
+                }
+            }
+
             Container {
+                id: profileMenuScrim
                 horizontalAlignment: HorizontalAlignment.Fill
                 verticalAlignment: VerticalAlignment.Fill
                 background: Color.Black
@@ -358,6 +368,16 @@ Page {
                         onTapped: {
                             mainPage.closeProfileMenu()
                         }
+                    }
+                ]
+
+                animations: [
+                    FadeTransition {
+                        id: profileMenuScrimFadeIn
+                        fromOpacity: 0.0
+                        toOpacity: 0.45
+                        duration: 140
+                        easingCurve: StockCurve.Linear
                     }
                 ]
             }
@@ -371,6 +391,16 @@ Page {
                 maxWidth: mainPage.profileMenuWidth
                 topPadding: 0
                 background: Color.Black
+
+                animations: [
+                    TranslateTransition {
+                        id: profileMenuPanelSlideIn
+                        fromX: mainPage.profileMenuWidth
+                        toX: 0
+                        duration: 190
+                        easingCurve: StockCurve.QuarticOut
+                    }
+                ]
 
                 layout: StackLayout {
                     orientation: LayoutOrientation.TopToBottom
