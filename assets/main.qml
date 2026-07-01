@@ -56,7 +56,7 @@ Page {
                 mainPage.openModifySheetForSelectedProfile()
             }
         },
-        DeleteActionItem {
+        ActionItem {
             title: "Delete"
             imageSource: "asset:///icons/ic_delete.png"
             enabled: !mainPage.profileMenuOpen && pcModel.size() > 0
