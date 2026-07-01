@@ -37,7 +37,7 @@ Page {
 
     actions: [
         ActionItem {
-            title: "+ 서버 추가"
+            title: "서버 추가"
             imageSource: "asset:///icons/ic_add.png"
             enabled: !mainPage.profileMenuOpen
             ActionBar.placement: ActionBarPlacement.Signature
