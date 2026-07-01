@@ -129,6 +129,7 @@ private:
     void setStatus(const QString& status);
     void setActive(bool active);
     bool startConnection(const QVariant& profile);
+    void beginDisconnectSession(const QString& reason);
     void clearFrame();
     bool inputReady() const;
     void logInputIgnored(const QString& source);
@@ -208,6 +209,7 @@ private:
     int m_configHeight;
     bool m_active;
     bool m_viewOpen;
+    bool m_disconnectPending;
     bool m_hasFrame;
     bool m_pointerInitialized;
     bool m_pointerVisible;

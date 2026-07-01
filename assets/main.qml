@@ -1555,7 +1555,8 @@ Page {
                 var closeStatus = rdpController.status
                 mainPage.sessionNotice =
                         (closeStatus === "Disconnected" ||
-                         closeStatus === "Disconnecting") ? "" : closeStatus
+                         closeStatus === "Disconnecting" ||
+                         closeStatus === "Disconnecting...") ? "" : closeStatus
                 rdpController.setViewOpen(false)
                 mainPage.rdpViewVisible = false
                 mainPage.profileMenuOpen = false

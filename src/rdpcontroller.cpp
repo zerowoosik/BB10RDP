@@ -42,7 +42,7 @@ namespace
     const int kTrackpadMoveLogModulo = 48;
     const int kBackPromptMs = 3000;
     const int kBackPromptTickMs = 250;
-    const int kBackDuplicateSuppressMs = 800;
+    const int kBackDuplicateSuppressMs = 400;
     const int kReconnectMaxAttempts = 3;
     const int kReconnectDelayMs[] = { 1200, 3000, 6000 };
     const int kBb10KeycodeSym = KEYCODE_PC_KEYS + 0xd3;
@@ -174,6 +174,7 @@ RdpController::RdpController(QObject* parent)
       m_configHeight(kDefaultHeight),
       m_active(false),
       m_viewOpen(false),
+      m_disconnectPending(false),
       m_hasFrame(false),
       m_pointerInitialized(false),
       m_pointerVisible(false),
@@ -402,6 +403,11 @@ bool RdpController::startConnection(const QVariant& profile)
         setStatus(QString::fromLatin1("RDP client is not available"));
         return false;
     }
+    if (m_disconnectPending) {
+        setStatus(QString::fromLatin1("Disconnecting..."));
+        debugLog(QString::fromLatin1("rdp_start_ignored disconnect_pending=true"));
+        return false;
+    }
 
     const QVariantMap map = profile.toMap();
     const QString host = map.value(QLatin1String("host")).toString().trimmed();
@@ -501,6 +507,7 @@ bool RdpController::requestBack()
 
 void RdpController::disconnectSession()
 {
+    m_disconnectPending = false;
     resetReconnectState();
     m_pollTimer.stop();
     flushPendingPointerMove(true);
@@ -510,7 +517,7 @@ void RdpController::disconnectSession()
     clearPendingPointerMove();
 
     if (m_client) {
-        setStatus(QString::fromLatin1("Disconnecting"));
+        setStatus(QString::fromLatin1("Disconnecting..."));
         debugLog(QString::fromLatin1("rdp_disconnect_requested"));
         rdp_client_stop(m_client);
     }
@@ -520,6 +527,42 @@ void RdpController::disconnectSession()
     setViewOpen(false);
     resetBackPromptState();
     setStatus(QString::fromLatin1("Disconnected"));
+}
+
+void RdpController::beginDisconnectSession(const QString& reason)
+{
+    if (m_disconnectPending) {
+        debugLog(QString::fromLatin1("rdp_disconnect_already_pending reason=\"%1\"")
+                 .arg(reason));
+        return;
+    }
+
+    m_disconnectPending = true;
+    resetReconnectState();
+    flushPendingPointerMove(true);
+    finishLeftDrag(QString::fromLatin1("disconnect"));
+    releaseActiveRemoteModifiers();
+    resetPointerScrollKeyboardState();
+    clearPendingPointerMove();
+    resetBackPromptState();
+    setActive(false);
+    clearFrame();
+    setStatus(QString::fromLatin1("Disconnecting..."));
+
+    if (!m_client) {
+        debugLog(QString::fromLatin1("rdp_disconnect_no_client reason=\"%1\"")
+                 .arg(reason));
+        m_disconnectPending = false;
+        setViewOpen(false);
+        setStatus(QString::fromLatin1("Disconnected"));
+        emit closeViewRequested();
+        return;
+    }
+
+    debugLog(QString::fromLatin1("rdp_disconnect_requested_async reason=\"%1\"")
+             .arg(reason));
+    rdp_client_request_stop(m_client);
+    m_pollTimer.start();
 }
 
 void RdpController::qmlPointerDown(float localX, float localY,
@@ -1297,6 +1340,10 @@ void RdpController::updateModifierState(int keycap, int key, bool pressed, bool 
 bool RdpController::handleBackRequest()
 {
     if (!m_active) {
+        if (m_disconnectPending) {
+            debugLog(QString::fromLatin1("back_action_ignored disconnect_pending=true"));
+            return true;
+        }
         if (m_reconnectPending || m_reconnectTimer.isActive()) {
             debugLog(QString::fromLatin1("back_action_cancel_reconnect"));
             disconnectSession();
@@ -1309,16 +1356,14 @@ bool RdpController::handleBackRequest()
         const RdpClientState state = rdp_client_get_state(m_client, 0, 0);
         debugLog(QString::fromLatin1("back_action_cancel_before_frame state=%1")
                  .arg(static_cast<int>(state)));
-        disconnectSession();
-        emit closeViewRequested();
+        beginDisconnectSession(QString::fromLatin1("before_frame"));
         return true;
     }
 
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
     if (m_backPromptDeadlineMs > nowMs) {
         debugLog(QString::fromLatin1("back_action_disconnect"));
-        disconnectSession();
-        emit closeViewRequested();
+        beginDisconnectSession(QString::fromLatin1("back_confirmed"));
         return true;
     }
 
@@ -1770,8 +1815,10 @@ void RdpController::poll()
 {
     char statusBuffer[256] = { 0 };
     const RdpClientState state = rdp_client_get_state(m_client, statusBuffer, sizeof(statusBuffer));
-    setStatus(QString::fromUtf8(statusBuffer));
-    if (state == RDP_CLIENT_STATE_CONNECTED && !m_sessionEstablished) {
+    if (!m_disconnectPending) {
+        setStatus(QString::fromUtf8(statusBuffer));
+    }
+    if (!m_disconnectPending && state == RDP_CLIENT_STATE_CONNECTED && !m_sessionEstablished) {
         m_sessionEstablished = true;
         debugLog(QString::fromLatin1("rdp_session_established state=connected"));
     }
@@ -1784,7 +1831,8 @@ void RdpController::poll()
     QByteArray nativeFrameCopy;
     bool haveNewFrame = false;
     bool firstFrame = false;
-    if (rdp_client_lock_frame(m_client, &pixels, &width, &height, &stride, &generation)) {
+    if (!m_disconnectPending &&
+            rdp_client_lock_frame(m_client, &pixels, &width, &height, &stride, &generation)) {
         if (pixels && width > 0 && height > 0 && stride >= width * 4 &&
                 generation != m_frameGeneration) {
             firstFrame = !m_hasFrame;
@@ -1865,7 +1913,7 @@ void RdpController::poll()
         }
     }
 
-    if (inputReady()) {
+    if (!m_disconnectPending && inputReady()) {
         flushPendingPointerMove(false);
     } else {
         m_pendingPointerMove = false;
@@ -1874,8 +1922,11 @@ void RdpController::poll()
     if (state == RDP_CLIENT_STATE_DISCONNECTED || state == RDP_CLIENT_STATE_FAILED) {
         if (rdp_client_try_join(m_client)) {
             const bool closeView = m_viewOpen;
+            const bool wasDisconnecting = m_disconnectPending;
             const QString finalStatus = QString::fromUtf8(statusBuffer);
-            const bool reconnect = shouldReconnectAfterExit(state, finalStatus);
+            const bool reconnect = !wasDisconnecting &&
+                    shouldReconnectAfterExit(state, finalStatus);
+            m_disconnectPending = false;
             m_pollTimer.stop();
             setActive(false);
             resetPointerScrollKeyboardState();
@@ -1886,6 +1937,9 @@ void RdpController::poll()
                      .arg(finalStatus));
             if (reconnect && scheduleReconnect(finalStatus)) {
                 return;
+            }
+            if (wasDisconnecting) {
+                setStatus(QString::fromLatin1("Disconnected"));
             }
             clearFrame();
             setViewOpen(false);
