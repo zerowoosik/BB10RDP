@@ -47,13 +47,23 @@ Page {
             }
         },
         ActionItem {
-            title: "Menu"
-            imageSource: "asset:///icons/ic_menu.png"
-            enabled: !mainPage.profileMenuOpen
-            ActionBar.placement: ActionBarPlacement.OnBar
+            title: "Modify"
+            imageSource: "asset:///icons/ic_modify.png"
+            enabled: !mainPage.profileMenuOpen && pcModel.size() > 0
+            ActionBar.placement: ActionBarPlacement.InOverflow
 
             onTriggered: {
-                mainPage.openProfileMenu()
+                mainPage.openModifySheetForSelectedProfile()
+            }
+        },
+        DeleteActionItem {
+            title: "Delete"
+            imageSource: "asset:///icons/ic_delete.png"
+            enabled: !mainPage.profileMenuOpen && pcModel.size() > 0
+            ActionBar.placement: ActionBarPlacement.InOverflow
+
+            onTriggered: {
+                mainPage.confirmDeleteSelectedProfile()
             }
         }
     ]
