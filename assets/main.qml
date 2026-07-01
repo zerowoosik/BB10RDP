@@ -37,10 +37,10 @@ Page {
 
     actions: [
         ActionItem {
-            title: ""
+            title: "+ 서버 추가"
             imageSource: "asset:///icons/ic_add.png"
             enabled: !mainPage.profileMenuOpen
-            ActionBar.placement: ActionBarPlacement.OnBar
+            ActionBar.placement: ActionBarPlacement.Signature
 
             onTriggered: {
                 mainPage.openAddSheet()
