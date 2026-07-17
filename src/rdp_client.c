@@ -316,45 +316,49 @@ static void clear_client_config(RdpClient* client)
     pthread_mutex_unlock(&client->mutex);
 }
 
+static RdpClientState set_client_status_impl(RdpClient* client, bool set_state,
+                                             RdpClientState state,
+                                             const char* fmt, va_list ap)
+{
+    char text[256];
+    RdpClientState result;
+
+    vsnprintf(text, sizeof(text), fmt, ap);
+
+    pthread_mutex_lock(&client->mutex);
+    if (set_state)
+        client->state = state;
+    result = client->state;
+    snprintf(client->status, sizeof(client->status), "%s", text);
+    pthread_mutex_unlock(&client->mutex);
+
+    debug_log_printf("status state=%d text=\"%s\"", (int)result, text);
+    return result;
+}
+
 static void set_client_status(RdpClient* client, RdpClientState state, const char* fmt, ...)
 {
     va_list ap;
-    char text[256];
 
     if (!client)
         return;
 
     va_start(ap, fmt);
-    vsnprintf(text, sizeof(text), fmt, ap);
+    (void)set_client_status_impl(client, true, state, fmt, ap);
     va_end(ap);
-
-    pthread_mutex_lock(&client->mutex);
-    client->state = state;
-    snprintf(client->status, sizeof(client->status), "%s", text);
-    pthread_mutex_unlock(&client->mutex);
-
-    debug_log_printf("status state=%d text=\"%s\"", (int)state, text);
 }
 
 static RdpClientState set_client_status_text(RdpClient* client, const char* fmt, ...)
 {
     va_list ap;
-    char text[256];
     RdpClientState state;
 
     if (!client)
         return RDP_CLIENT_STATE_FAILED;
 
     va_start(ap, fmt);
-    vsnprintf(text, sizeof(text), fmt, ap);
+    state = set_client_status_impl(client, false, RDP_CLIENT_STATE_IDLE, fmt, ap);
     va_end(ap);
-
-    pthread_mutex_lock(&client->mutex);
-    state = client->state;
-    snprintf(client->status, sizeof(client->status), "%s", text);
-    pthread_mutex_unlock(&client->mutex);
-
-    debug_log_printf("status state=%d text=\"%s\"", (int)state, text);
     return state;
 }
 
@@ -719,42 +723,49 @@ static bool tcp_diag_wait_connected(int sockfd, unsigned int timeout_ms,
     return socket_error == 0;
 }
 
-static bool tcp_diag_probe_after_failure(const char* host, int port,
-                                         unsigned int timeout_ms,
-                                         char* status_text,
-                                         size_t status_text_size)
+typedef struct TcpConnectDiag
+{
+    bool resolve_failed;
+    bool saw_address;
+    bool last_timeout;
+    int last_error;
+    char last_error_text[128];
+    char endpoint[NI_MAXHOST + NI_MAXSERV + 2];
+} TcpConnectDiag;
+
+/*
+ * Resolves host:port and attempts a non-blocking connect with a timeout on
+ * each address. On success returns true; when keep_socket is set, *fd_out
+ * receives a blocking socket with TCP_NODELAY/SO_KEEPALIVE applied, otherwise
+ * the probe socket is closed again. log_tag prefixes the debug log lines.
+ */
+static bool tcp_connect_any(const char* host, int port, unsigned int timeout_ms,
+                            bool keep_socket, const char* log_tag,
+                            int* fd_out, TcpConnectDiag* diag)
 {
     struct addrinfo hints;
     struct addrinfo* result = NULL;
     struct addrinfo* addr;
     char port_text[16];
     int gai_rc;
-    int last_error = 0;
-    bool saw_address = false;
-    bool last_timeout = false;
-    char last_error_text[128] = "";
 
-    if (status_text && status_text_size > 0)
-        status_text[0] = '\0';
+    memset(diag, 0, sizeof(*diag));
+    if (fd_out)
+        *fd_out = -1;
 
     snprintf(port_text, sizeof(port_text), "%d", port);
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
 
-    debug_log_printf("tcp_diag_begin host=\"%s\" port=%d timeout_ms=%u",
-                     host ? host : "", port, timeout_ms);
-    tcp_diag_log_interfaces();
-
     gai_rc = getaddrinfo(host, port_text, &hints, &result);
     if (gai_rc != 0)
     {
         const char* gai_text = gai_strerror(gai_rc);
         (void)gai_text;
-        debug_log_printf("tcp_diag_resolve_failed rc=%d text=\"%s\"",
-                         gai_rc, gai_text ? gai_text : "");
-        if (status_text && status_text_size > 0)
-            snprintf(status_text, status_text_size, "TCP resolve failed");
+        debug_log_printf("%s_resolve_failed rc=%d text=\"%s\"",
+                         log_tag, gai_rc, gai_text ? gai_text : "");
+        diag->resolve_failed = true;
         return false;
     }
 
@@ -769,23 +780,24 @@ static bool tcp_diag_probe_after_failure(const char* host, int port,
         char numeric_service[NI_MAXSERV];
         char error_buffer[128];
 
-        saw_address = true;
+        diag->saw_address = true;
         tcp_diag_endpoint_text(addr, numeric_host, sizeof(numeric_host),
                                numeric_service, sizeof(numeric_service));
-        debug_log_printf("tcp_diag_addrinfo endpoint=%s:%s family=%d socktype=%d protocol=%d",
-                         numeric_host, numeric_service, addr->ai_family,
+        debug_log_printf("%s_addrinfo endpoint=%s:%s family=%d socktype=%d protocol=%d",
+                         log_tag, numeric_host, numeric_service, addr->ai_family,
                          addr->ai_socktype, addr->ai_protocol);
 
         errno = 0;
         sockfd = socket(addr->ai_family, addr->ai_socktype, addr->ai_protocol);
         if (sockfd < 0)
         {
-            last_error = errno;
-            snprintf(last_error_text, sizeof(last_error_text), "%s",
-                     tcp_diag_error_text(last_error, error_buffer, sizeof(error_buffer)));
-            debug_log_printf("tcp_diag_socket_failed endpoint=%s:%s family=%d errno=%d text=\"%s\"",
-                             numeric_host, numeric_service, addr->ai_family,
-                             last_error, last_error_text);
+            diag->last_error = errno;
+            snprintf(diag->last_error_text, sizeof(diag->last_error_text), "%s",
+                     tcp_diag_error_text(diag->last_error, error_buffer,
+                                         sizeof(error_buffer)));
+            debug_log_printf("%s_socket_failed endpoint=%s:%s family=%d errno=%d text=\"%s\"",
+                             log_tag, numeric_host, numeric_service, addr->ai_family,
+                             diag->last_error, diag->last_error_text);
             continue;
         }
 
@@ -793,94 +805,173 @@ static bool tcp_diag_probe_after_failure(const char* host, int port,
         old_flags = fcntl(sockfd, F_GETFL, 0);
         if (old_flags < 0 || fcntl(sockfd, F_SETFL, old_flags | O_NONBLOCK) < 0)
         {
-            last_error = errno;
-            snprintf(last_error_text, sizeof(last_error_text), "%s",
-                     tcp_diag_error_text(last_error, error_buffer, sizeof(error_buffer)));
-            debug_log_printf("tcp_diag_nonblock_failed endpoint=%s:%s errno=%d text=\"%s\"",
-                             numeric_host, numeric_service, last_error,
-                             last_error_text);
+            diag->last_error = errno;
+            snprintf(diag->last_error_text, sizeof(diag->last_error_text), "%s",
+                     tcp_diag_error_text(diag->last_error, error_buffer,
+                                         sizeof(error_buffer)));
+            debug_log_printf("%s_nonblock_failed endpoint=%s:%s errno=%d text=\"%s\"",
+                             log_tag, numeric_host, numeric_service,
+                             diag->last_error, diag->last_error_text);
             close(sockfd);
             continue;
         }
 
         errno = 0;
-        debug_log_printf("tcp_diag_connect_attempt endpoint=%s:%s timeout_ms=%u",
-                         numeric_host, numeric_service, timeout_ms);
+        debug_log_printf("%s_connect_attempt endpoint=%s:%s timeout_ms=%u",
+                         log_tag, numeric_host, numeric_service, timeout_ms);
         connect_rc = connect(sockfd, addr->ai_addr, (socklen_t)addr->ai_addrlen);
         if (connect_rc == 0)
         {
-            debug_log_printf("tcp_diag_success_after_freerdp_failure endpoint=%s:%s immediate=true",
-                             numeric_host, numeric_service);
-            close(sockfd);
-            if (result)
-                freeaddrinfo(result);
-            if (status_text && status_text_size > 0)
-                snprintf(status_text, status_text_size,
-                         "TCP test succeeded after FreeRDP failure");
-            return true;
+            connect_error = 0;
+            debug_log_printf("%s_connected endpoint=%s:%s immediate=true fd=%d",
+                             log_tag, numeric_host, numeric_service, sockfd);
         }
-
-        connect_error = errno;
-        debug_log_printf("tcp_diag_connect_pending endpoint=%s:%s errno=%d text=\"%s\"",
-                         numeric_host, numeric_service, connect_error,
-                         tcp_diag_error_text(connect_error, error_buffer,
-                                             sizeof(error_buffer)));
-        if (connect_error == EINPROGRESS || connect_error == EWOULDBLOCK)
+        else
         {
-            if (tcp_diag_wait_connected(sockfd, timeout_ms, &connect_error, &timed_out))
+            connect_error = errno;
+            debug_log_printf("%s_connect_pending endpoint=%s:%s errno=%d text=\"%s\"",
+                             log_tag, numeric_host, numeric_service, connect_error,
+                             tcp_diag_error_text(connect_error, error_buffer,
+                                                 sizeof(error_buffer)));
+            if (connect_error == EINPROGRESS || connect_error == EWOULDBLOCK)
             {
-                debug_log_printf("tcp_diag_success_after_freerdp_failure endpoint=%s:%s immediate=false",
-                                 numeric_host, numeric_service);
-                close(sockfd);
-                if (result)
-                    freeaddrinfo(result);
-                if (status_text && status_text_size > 0)
-                    snprintf(status_text, status_text_size,
-                             "TCP test succeeded after FreeRDP failure");
-                return true;
+                if (tcp_diag_wait_connected(sockfd, timeout_ms, &connect_error,
+                                            &timed_out))
+                {
+                    debug_log_printf("%s_connected endpoint=%s:%s immediate=false fd=%d",
+                                     log_tag, numeric_host, numeric_service, sockfd);
+                    connect_error = 0;
+                }
             }
         }
 
-        last_error = connect_error;
-        last_timeout = timed_out;
-        snprintf(last_error_text, sizeof(last_error_text), "%s",
-                 tcp_diag_error_text(last_error, error_buffer, sizeof(error_buffer)));
-        debug_log_printf("tcp_diag_connect_%s endpoint=%s:%s errno=%d text=\"%s\"",
-                         timed_out ? "timeout" : "error",
-                         numeric_host, numeric_service, last_error, last_error_text);
+        if (connect_error == 0)
+        {
+            snprintf(diag->endpoint, sizeof(diag->endpoint), "%s:%s",
+                     numeric_host, numeric_service);
+
+            if (!keep_socket)
+            {
+                close(sockfd);
+                freeaddrinfo(result);
+                return true;
+            }
+
+            {
+                int flag = 1;
+
+                if (fcntl(sockfd, F_SETFL, old_flags) < 0)
+                {
+                    diag->last_error = errno;
+                    snprintf(diag->last_error_text, sizeof(diag->last_error_text), "%s",
+                             tcp_diag_error_text(diag->last_error, error_buffer,
+                                                 sizeof(error_buffer)));
+                    debug_log_printf("%s_blocking_restore_failed endpoint=%s:%s errno=%d text=\"%s\"",
+                                     log_tag, numeric_host, numeric_service,
+                                     diag->last_error, diag->last_error_text);
+                    close(sockfd);
+                    continue;
+                }
+
+#ifdef TCP_NODELAY
+                (void)setsockopt(sockfd, IPPROTO_TCP, TCP_NODELAY,
+                                 (const char*)&flag, sizeof(flag));
+#endif
+                (void)setsockopt(sockfd, SOL_SOCKET, SO_KEEPALIVE,
+                                 (const char*)&flag, sizeof(flag));
+            }
+
+            if (fd_out)
+                *fd_out = sockfd;
+            else
+                close(sockfd);
+            freeaddrinfo(result);
+            return true;
+        }
+
+        diag->last_error = connect_error;
+        diag->last_timeout = timed_out;
+        snprintf(diag->last_error_text, sizeof(diag->last_error_text), "%s",
+                 tcp_diag_error_text(diag->last_error, error_buffer,
+                                     sizeof(error_buffer)));
+        debug_log_printf("%s_connect_%s endpoint=%s:%s errno=%d text=\"%s\"",
+                         log_tag, timed_out ? "timeout" : "error",
+                         numeric_host, numeric_service, diag->last_error,
+                         diag->last_error_text);
         close(sockfd);
     }
 
-    if (result)
-        freeaddrinfo(result);
+    freeaddrinfo(result);
 
-    if (!saw_address)
+    if (!diag->saw_address)
+        debug_log_printf("%s_no_addresses", log_tag);
+
+    return false;
+}
+
+static void tcp_connect_fill_failure_status(const TcpConnectDiag* diag,
+                                            char* status_text,
+                                            size_t status_text_size)
+{
+    if (!status_text || status_text_size == 0)
+        return;
+
+    if (diag->resolve_failed)
+        snprintf(status_text, status_text_size, "TCP resolve failed");
+    else if (!diag->saw_address)
+        snprintf(status_text, status_text_size, "TCP resolve returned no addresses");
+    else if (diag->last_error_text[0])
+        snprintf(status_text, status_text_size, "TCP connect %s: %s",
+                 diag->last_timeout ? "timed out" : "failed",
+                 diag->last_error_text);
+    else
+        snprintf(status_text, status_text_size, "TCP connect failed");
+}
+
+static bool tcp_diag_probe_after_failure(const char* host, int port,
+                                         unsigned int timeout_ms,
+                                         char* status_text,
+                                         size_t status_text_size)
+{
+    TcpConnectDiag diag;
+
+    if (status_text && status_text_size > 0)
+        status_text[0] = '\0';
+
+    debug_log_printf("tcp_diag_begin host=\"%s\" port=%d timeout_ms=%u",
+                     host ? host : "", port, timeout_ms);
+    tcp_diag_log_interfaces();
+
+    if (tcp_connect_any(host, port, timeout_ms, false, "tcp_diag", NULL, &diag))
     {
-        debug_log_printf("tcp_diag_no_addresses");
         if (status_text && status_text_size > 0)
-            snprintf(status_text, status_text_size, "TCP resolve returned no addresses");
-        return false;
+            snprintf(status_text, status_text_size,
+                     "TCP test succeeded after FreeRDP failure");
+        return true;
     }
 
     if (status_text && status_text_size > 0)
     {
-        char base_status[160] = "";
-        char subnet_hint[160] = "";
-
-        if (last_error_text[0])
-            snprintf(base_status, sizeof(base_status), "TCP connect %s: %s",
-                     last_timeout ? "timed out" : "failed", last_error_text);
+        if (diag.resolve_failed || !diag.saw_address)
+        {
+            tcp_connect_fill_failure_status(&diag, status_text, status_text_size);
+        }
         else
-            snprintf(base_status, sizeof(base_status), "TCP connect failed");
+        {
+            char base_status[160] = "";
+            char subnet_hint[160] = "";
 
-        if (last_timeout)
-            tcp_diag_build_ipv4_subnet_hint(host, subnet_hint, sizeof(subnet_hint));
+            tcp_connect_fill_failure_status(&diag, base_status, sizeof(base_status));
+            if (diag.last_timeout)
+                tcp_diag_build_ipv4_subnet_hint(host, subnet_hint,
+                                                sizeof(subnet_hint));
 
-        if (subnet_hint[0])
-            snprintf(status_text, status_text_size, "%s; %s",
-                     base_status, subnet_hint);
-        else
-            snprintf(status_text, status_text_size, "%s", base_status);
+            if (subnet_hint[0])
+                snprintf(status_text, status_text_size, "%s; %s",
+                         base_status, subnet_hint);
+            else
+                snprintf(status_text, status_text_size, "%s", base_status);
+        }
     }
 
     return false;
@@ -891,15 +982,8 @@ static int tcp_connect_external_socket(const char* host, int port,
                                        char* status_text,
                                        size_t status_text_size)
 {
-    struct addrinfo hints;
-    struct addrinfo* result = NULL;
-    struct addrinfo* addr;
-    char port_text[16];
-    int gai_rc;
-    int last_error = 0;
-    bool saw_address = false;
-    bool last_timeout = false;
-    char last_error_text[128] = "";
+    TcpConnectDiag diag;
+    int sockfd = -1;
 
     if (status_text && status_text_size > 0)
         status_text[0] = '\0';
@@ -913,161 +997,18 @@ static int tcp_connect_external_socket(const char* host, int port,
         return -1;
     }
 
-    snprintf(port_text, sizeof(port_text), "%d", port);
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-
     debug_log_printf("external_tcp_begin host=\"%s\" port=%d timeout_ms=%u",
                      host, port, timeout_ms);
 
-    gai_rc = getaddrinfo(host, port_text, &hints, &result);
-    if (gai_rc != 0)
+    if (tcp_connect_any(host, port, timeout_ms, true, "external_tcp", &sockfd, &diag))
     {
-        const char* gai_text = gai_strerror(gai_rc);
-        (void)gai_text;
-        debug_log_printf("external_tcp_resolve_failed rc=%d text=\"%s\"",
-                         gai_rc, gai_text ? gai_text : "");
         if (status_text && status_text_size > 0)
-            snprintf(status_text, status_text_size, "TCP resolve failed");
-        return -1;
+            snprintf(status_text, status_text_size,
+                     "external TCP socket connected to %s", diag.endpoint);
+        return sockfd;
     }
 
-    for (addr = result; addr; addr = addr->ai_next)
-    {
-        int sockfd;
-        int old_flags;
-        int connect_rc;
-        int connect_error = 0;
-        bool timed_out = false;
-        char numeric_host[NI_MAXHOST];
-        char numeric_service[NI_MAXSERV];
-        char error_buffer[128];
-
-        saw_address = true;
-        tcp_diag_endpoint_text(addr, numeric_host, sizeof(numeric_host),
-                               numeric_service, sizeof(numeric_service));
-        debug_log_printf("external_tcp_addrinfo endpoint=%s:%s family=%d socktype=%d protocol=%d",
-                         numeric_host, numeric_service, addr->ai_family,
-                         addr->ai_socktype, addr->ai_protocol);
-
-        errno = 0;
-        sockfd = socket(addr->ai_family, addr->ai_socktype, addr->ai_protocol);
-        if (sockfd < 0)
-        {
-            last_error = errno;
-            snprintf(last_error_text, sizeof(last_error_text), "%s",
-                     tcp_diag_error_text(last_error, error_buffer, sizeof(error_buffer)));
-            debug_log_printf("external_tcp_socket_failed endpoint=%s:%s family=%d errno=%d text=\"%s\"",
-                             numeric_host, numeric_service, addr->ai_family,
-                             last_error, last_error_text);
-            continue;
-        }
-
-        errno = 0;
-        old_flags = fcntl(sockfd, F_GETFL, 0);
-        if (old_flags < 0 || fcntl(sockfd, F_SETFL, old_flags | O_NONBLOCK) < 0)
-        {
-            last_error = errno;
-            snprintf(last_error_text, sizeof(last_error_text), "%s",
-                     tcp_diag_error_text(last_error, error_buffer, sizeof(error_buffer)));
-            debug_log_printf("external_tcp_nonblock_failed endpoint=%s:%s errno=%d text=\"%s\"",
-                             numeric_host, numeric_service, last_error,
-                             last_error_text);
-            close(sockfd);
-            continue;
-        }
-
-        errno = 0;
-        debug_log_printf("external_tcp_connect_attempt endpoint=%s:%s timeout_ms=%u",
-                         numeric_host, numeric_service, timeout_ms);
-        connect_rc = connect(sockfd, addr->ai_addr, (socklen_t)addr->ai_addrlen);
-        if (connect_rc == 0)
-        {
-            connect_error = 0;
-            debug_log_printf("external_tcp_connected endpoint=%s:%s immediate=true fd=%d",
-                             numeric_host, numeric_service, sockfd);
-        }
-        else
-        {
-            connect_error = errno;
-            debug_log_printf("external_tcp_connect_pending endpoint=%s:%s errno=%d text=\"%s\"",
-                             numeric_host, numeric_service, connect_error,
-                             tcp_diag_error_text(connect_error, error_buffer,
-                                                 sizeof(error_buffer)));
-            if (connect_error == EINPROGRESS || connect_error == EWOULDBLOCK)
-            {
-                if (tcp_diag_wait_connected(sockfd, timeout_ms, &connect_error, &timed_out))
-                {
-                    debug_log_printf("external_tcp_connected endpoint=%s:%s immediate=false fd=%d",
-                                     numeric_host, numeric_service, sockfd);
-                    connect_error = 0;
-                }
-            }
-        }
-
-        if (connect_error == 0)
-        {
-            int flag = 1;
-
-            if (fcntl(sockfd, F_SETFL, old_flags) < 0)
-            {
-                last_error = errno;
-                snprintf(last_error_text, sizeof(last_error_text), "%s",
-                         tcp_diag_error_text(last_error, error_buffer, sizeof(error_buffer)));
-                debug_log_printf("external_tcp_blocking_restore_failed endpoint=%s:%s errno=%d text=\"%s\"",
-                                 numeric_host, numeric_service, last_error,
-                                 last_error_text);
-                close(sockfd);
-                continue;
-            }
-
-#ifdef TCP_NODELAY
-            (void)setsockopt(sockfd, IPPROTO_TCP, TCP_NODELAY,
-                             (const char*)&flag, sizeof(flag));
-#endif
-            (void)setsockopt(sockfd, SOL_SOCKET, SO_KEEPALIVE,
-                             (const char*)&flag, sizeof(flag));
-
-            if (result)
-                freeaddrinfo(result);
-            if (status_text && status_text_size > 0)
-                snprintf(status_text, status_text_size,
-                         "external TCP socket connected to %s:%s",
-                         numeric_host, numeric_service);
-            return sockfd;
-        }
-
-        last_error = connect_error;
-        last_timeout = timed_out;
-        snprintf(last_error_text, sizeof(last_error_text), "%s",
-                 tcp_diag_error_text(last_error, error_buffer, sizeof(error_buffer)));
-        debug_log_printf("external_tcp_connect_%s endpoint=%s:%s errno=%d text=\"%s\"",
-                         timed_out ? "timeout" : "error",
-                         numeric_host, numeric_service, last_error, last_error_text);
-        close(sockfd);
-    }
-
-    if (result)
-        freeaddrinfo(result);
-
-    if (!saw_address)
-    {
-        debug_log_printf("external_tcp_no_addresses");
-        if (status_text && status_text_size > 0)
-            snprintf(status_text, status_text_size, "TCP resolve returned no addresses");
-        return -1;
-    }
-
-    if (status_text && status_text_size > 0)
-    {
-        if (last_error_text[0])
-            snprintf(status_text, status_text_size, "TCP connect %s: %s",
-                     last_timeout ? "timed out" : "failed", last_error_text);
-        else
-            snprintf(status_text, status_text_size, "TCP connect failed");
-    }
-
+    tcp_connect_fill_failure_status(&diag, status_text, status_text_size);
     return -1;
 }
 
@@ -1835,13 +1776,6 @@ static BOOL bb_remoteapp_surface_is_promotable(const RdpClient* client,
     return (visible_width >= min_width && visible_height >= min_height) ? TRUE : FALSE;
 }
 
-static BOOL bb_remoteapp_window_dimensions_are_promotable(const RdpClient* client,
-                                                          UINT32 width,
-                                                          UINT32 height)
-{
-    return bb_remoteapp_surface_is_promotable(client, width, height);
-}
-
 static void bb_remoteapp_primary_surface_set(BbRdpContext* bb,
                                              const gdiGfxSurface* surface,
                                              UINT32 visible_width,
@@ -2443,7 +2377,7 @@ static BOOL bb_rail_window_state(rdpContext* context,
                             window_state->clientAreaHeight :
                             window_state->windowHeight;
 
-        if (bb_remoteapp_window_dimensions_are_promotable(bb->client, width, height))
+        if (bb_remoteapp_surface_is_promotable(bb->client, width, height))
         {
             bb->rail_preferred_window_id = (uint64_t)order_info->windowId;
             bb->rail_preferred_window_width = width;
@@ -3637,8 +3571,7 @@ static void* rdp_thread_proc(void* arg)
 
     pthread_mutex_lock(&client->mutex);
     if (client->state == RDP_CLIENT_STATE_CONNECTED || client->state == RDP_CLIENT_STATE_CONNECTING)
-        client->state = client->stop_requested ? RDP_CLIENT_STATE_DISCONNECTED
-                                                : RDP_CLIENT_STATE_DISCONNECTED;
+        client->state = RDP_CLIENT_STATE_DISCONNECTED;
     if (client->status[0] == '\0' || client->state == RDP_CLIENT_STATE_DISCONNECTED)
         snprintf(client->status, sizeof(client->status), "Disconnected");
     pthread_mutex_unlock(&client->mutex);

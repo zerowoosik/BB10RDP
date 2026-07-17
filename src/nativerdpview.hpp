@@ -27,8 +27,8 @@ public:
     bool isReady() const;
     QString lastError() const;
 
-    bool updateFrame(const unsigned char* pixels, int width, int height,
-                     int stride, unsigned int generation);
+    bool updateFrame(const QByteArray& pixels, int width, int height,
+                     unsigned int generation);
     void clearFrame();
     void setPointer(int x, int y, bool visible);
     void setModifiers(bool shift, bool sym, bool alt, char lastIndicator);

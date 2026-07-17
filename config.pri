@@ -44,19 +44,23 @@ config_pri_source_group1 {
     SOURCES += \
         $$quote($$BASEDIR/src/applicationui.cpp) \
         $$quote($$BASEDIR/src/bbutil.c) \
+        $$quote($$BASEDIR/src/debuglog.cpp) \
         $$quote($$BASEDIR/src/main.cpp) \
         $$quote($$BASEDIR/src/nativerdpview.cpp) \
         $$quote($$BASEDIR/src/profilestore.cpp) \
         $$quote($$BASEDIR/src/rdp_client.c) \
-        $$quote($$BASEDIR/src/rdpcontroller.cpp)
+        $$quote($$BASEDIR/src/rdpcontroller.cpp) \
+        $$quote($$BASEDIR/src/screeninputrouter.cpp)
 
     HEADERS += \
         $$quote($$BASEDIR/src/applicationui.hpp) \
         $$quote($$BASEDIR/src/bbutil.h) \
+        $$quote($$BASEDIR/src/debuglog.hpp) \
         $$quote($$BASEDIR/src/nativerdpview.hpp) \
         $$quote($$BASEDIR/src/profilestore.hpp) \
         $$quote($$BASEDIR/src/rdp_client.h) \
-        $$quote($$BASEDIR/src/rdpcontroller.hpp)
+        $$quote($$BASEDIR/src/rdpcontroller.hpp) \
+        $$quote($$BASEDIR/src/screeninputrouter.hpp)
 }
 
 lupdate_inclusion {

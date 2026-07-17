@@ -84,10 +84,6 @@ public:
     Q_INVOKABLE void screenScrollBegin(int activeTouches, float x, float y, int eventType);
     Q_INVOKABLE void screenScrollMove(float deltaX, float deltaY, int activeTouches, int eventType);
     Q_INVOKABLE void screenScrollEnd(int activeTouches, int eventType);
-    Q_INVOKABLE void keyPressed(int key, const QString& text, bool altPressed,
-                                bool shiftPressed, bool ctrlPressed, int duration);
-    Q_INVOKABLE void keyReleased(int key, const QString& text, bool altPressed,
-                                 bool shiftPressed, bool ctrlPressed, int duration);
     void setNativeView(NativeRdpView* nativeView);
     void rememberAlternateSymbol(int key, int alternateSymbol);
 
@@ -154,6 +150,8 @@ private:
     void resetKeyboardState();
     void releaseActiveRemoteModifiers();
     void updateModifierState(int keycap, int key, bool pressed, bool repeat);
+    void applyModifierKey(bool pressed, bool& downFlag, bool& consumedFlag,
+                          bool& pendingFlag, char indicator);
     void emitModifierStateIfChanged();
     bool localAltDown() const;
     bool localShiftDown() const;
@@ -184,6 +182,7 @@ private:
     bool releaseRemoteAltTabHold();
     bool sendShiftedReturn();
     void handleKeyInput(const KeyInput& input);
+    void handleCascadesKeyEvent(bb::cascades::KeyEvent* event, bool pressed);
     void resetReconnectState();
     bool scheduleReconnect(const QString& reason);
     bool shouldReconnectAfterExit(RdpClientState state, const QString& status) const;
@@ -193,8 +192,6 @@ private:
     bool sendAsciiKey(int key);
     bool debugLoggingEnabled() const;
     void debugLog(const QString& message) const;
-    bool mapViewPoint(float localX, float localY, float viewWidth, float viewHeight,
-                      int* frameX, int* frameY) const;
     bool sendMouse(unsigned int flags, int x, int y);
 
     RdpClient* m_client;

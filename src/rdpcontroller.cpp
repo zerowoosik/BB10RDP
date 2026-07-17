@@ -1,4 +1,5 @@
 #include "rdpcontroller.hpp"
+#include "debuglog.hpp"
 #include "nativerdpview.hpp"
 
 #include <bb/ImageData>
@@ -10,9 +11,6 @@
 
 #include <QByteArray>
 #include <QDateTime>
-#include <QDir>
-#include <QFile>
-#include <QTextStream>
 #include <QVariantMap>
 #include <QtCore/Qt>
 #include <QtGlobal>
@@ -51,8 +49,6 @@ namespace
     const int kBb10CascadesRightShiftKey = 0x00e2;
     const int kBb10CascadesLeftAltKey = 0x00e9;
     const int kBb10CascadesRightAltKey = 0x00ea;
-    const char* kLogDir = "/accounts/1000/shared/misc/BB10RDP";
-    const char* kLogFile = "BB10RDP-debug.log";
 
     void copyText(char* destination, size_t destinationSize, const QString& value)
     {
@@ -990,38 +986,6 @@ void RdpController::screenScrollEnd(int activeTouches, int eventType)
     resetScreenScroll();
 }
 
-void RdpController::keyPressed(int key, const QString& text, bool altPressed,
-                               bool shiftPressed, bool ctrlPressed, int duration)
-{
-    KeyInput input;
-    input.keycap = key;
-    input.key = key;
-    input.codepoint = text.isEmpty() ? 0 : text.at(0).unicode();
-    input.pressed = true;
-    input.repeat = duration > 0;
-    input.altPressed = altPressed;
-    input.shiftPressed = shiftPressed;
-    input.ctrlPressed = ctrlPressed;
-    input.duration = duration;
-    handleKeyInput(input);
-}
-
-void RdpController::keyReleased(int key, const QString& text, bool altPressed,
-                                bool shiftPressed, bool ctrlPressed, int duration)
-{
-    KeyInput input;
-    input.keycap = key;
-    input.key = key;
-    input.codepoint = text.isEmpty() ? 0 : text.at(0).unicode();
-    input.pressed = false;
-    input.repeat = false;
-    input.altPressed = altPressed;
-    input.shiftPressed = shiftPressed;
-    input.ctrlPressed = ctrlPressed;
-    input.duration = duration;
-    handleKeyInput(input);
-}
-
 void RdpController::resetKeyboardState()
 {
     finishLeftDrag(QString::fromLatin1("keyboard_reset"));
@@ -1242,10 +1206,22 @@ bool RdpController::isAsciiAlphaKey(int key) const
 
 int RdpController::normalizedAsciiKey(int key) const
 {
-    if (key >= 'A' && key <= 'Z') {
-        return key + ('a' - 'A');
+    return normalizeAsciiKey(key);
+}
+
+void RdpController::applyModifierKey(bool pressed, bool& downFlag, bool& consumedFlag,
+                                     bool& pendingFlag, char indicator)
+{
+    if (!pressed && downFlag && !consumedFlag) {
+        pendingFlag = true;
+        m_modifierIndicatorLast = indicator;
     }
-    return key;
+    downFlag = pressed;
+    if (pressed) {
+        markModifierIndicator(indicator);
+        consumedFlag = false;
+        pendingFlag = false;
+    }
 }
 
 void RdpController::updateModifierState(int keycap, int key, bool pressed, bool repeat)
@@ -1275,63 +1251,23 @@ void RdpController::updateModifierState(int keycap, int key, bool pressed, bool 
             normalizedKey == kBb10CascadesSymKey;
 
     if (leftAlt) {
-        if (!pressed && m_localLeftAltDown && !m_localAltConsumed) {
-            m_pendingAltOnce = true;
-            m_modifierIndicatorLast = 'A';
-        }
-        m_localLeftAltDown = pressed;
-        if (pressed) {
-            markModifierIndicator('A');
-            m_localAltConsumed = false;
-            m_pendingAltOnce = false;
-        }
+        applyModifierKey(pressed, m_localLeftAltDown, m_localAltConsumed,
+                         m_pendingAltOnce, 'A');
     } else if (rightAlt) {
-        if (!pressed && m_localRightAltDown && !m_localAltConsumed) {
-            m_pendingAltOnce = true;
-            m_modifierIndicatorLast = 'A';
-        }
-        m_localRightAltDown = pressed;
-        if (pressed) {
-            markModifierIndicator('A');
-            m_localAltConsumed = false;
-            m_pendingAltOnce = false;
-        }
+        applyModifierKey(pressed, m_localRightAltDown, m_localAltConsumed,
+                         m_pendingAltOnce, 'A');
     } else if (leftShift) {
-        if (!pressed && m_localLeftShiftDown && !m_localShiftConsumed) {
-            m_pendingShiftOnce = true;
-            m_modifierIndicatorLast = '^';
-        }
-        m_localLeftShiftDown = pressed;
-        if (pressed) {
-            markModifierIndicator('^');
-            m_localShiftConsumed = false;
-            m_pendingShiftOnce = false;
-        }
+        applyModifierKey(pressed, m_localLeftShiftDown, m_localShiftConsumed,
+                         m_pendingShiftOnce, '^');
     } else if (rightShift) {
-        if (!pressed && m_localRightShiftDown && !m_localShiftConsumed) {
-            m_pendingShiftOnce = true;
-            m_modifierIndicatorLast = '^';
-        }
-        m_localRightShiftDown = pressed;
-        if (pressed) {
-            markModifierIndicator('^');
-            m_localShiftConsumed = false;
-            m_pendingShiftOnce = false;
-        }
+        applyModifierKey(pressed, m_localRightShiftDown, m_localShiftConsumed,
+                         m_pendingShiftOnce, '^');
     } else if (sym) {
         if (!pressed && m_localSymDown) {
             finishLeftDrag(QString::fromLatin1("sym_up"));
         }
-        if (!pressed && m_localSymDown && !m_localSymConsumed) {
-            m_pendingSymOnce = true;
-            m_modifierIndicatorLast = 'S';
-        }
-        m_localSymDown = pressed;
-        if (pressed) {
-            markModifierIndicator('S');
-            m_localSymConsumed = false;
-            m_pendingSymOnce = false;
-        }
+        applyModifierKey(pressed, m_localSymDown, m_localSymConsumed,
+                         m_pendingSymOnce, 'S');
     }
 
     emitModifierStateIfChanged();
@@ -1710,7 +1646,7 @@ void RdpController::handleTrackpad(bb::cascades::TrackpadEvent* event)
     }
 }
 
-void RdpController::handleKeyPressed(bb::cascades::KeyEvent* event)
+void RdpController::handleCascadesKeyEvent(bb::cascades::KeyEvent* event, bool pressed)
 {
     if (!event) {
         return;
@@ -1720,8 +1656,8 @@ void RdpController::handleKeyPressed(bb::cascades::KeyEvent* event)
     input.keycap = event->keycap();
     input.key = event->key();
     input.codepoint = event->unicode().isEmpty() ? 0 : event->unicode().at(0).unicode();
-    input.pressed = true;
-    input.repeat = event->duration() > 0;
+    input.pressed = pressed;
+    input.repeat = pressed && event->duration() > 0;
     input.altPressed = event->isAltPressed();
     input.shiftPressed = event->isShiftPressed();
     input.ctrlPressed = event->isCtrlPressed();
@@ -1733,7 +1669,8 @@ void RdpController::handleKeyPressed(bb::cascades::KeyEvent* event)
             (isBackspaceKey(input.key) && effectiveSymDown());
     if (wantsBack && backRequest) {
         event->accept();
-        debugLog(QString::fromLatin1("key_back_accept pressed=true keycap=0x%1 key=0x%2")
+        debugLog(QString::fromLatin1("key_back_accept pressed=%1 keycap=0x%2 key=0x%3")
+                 .arg(pressed ? QLatin1String("true") : QLatin1String("false"))
                  .arg(input.keycap, 0, 16)
                  .arg(input.key, 0, 16));
     }
@@ -1745,39 +1682,14 @@ void RdpController::handleKeyPressed(bb::cascades::KeyEvent* event)
     }
 }
 
+void RdpController::handleKeyPressed(bb::cascades::KeyEvent* event)
+{
+    handleCascadesKeyEvent(event, true);
+}
+
 void RdpController::handleKeyReleased(bb::cascades::KeyEvent* event)
 {
-    if (!event) {
-        return;
-    }
-
-    KeyInput input;
-    input.keycap = event->keycap();
-    input.key = event->key();
-    input.codepoint = event->unicode().isEmpty() ? 0 : event->unicode().at(0).unicode();
-    input.pressed = false;
-    input.repeat = false;
-    input.altPressed = event->isAltPressed();
-    input.shiftPressed = event->isShiftPressed();
-    input.ctrlPressed = event->isCtrlPressed();
-    input.duration = event->duration();
-
-    const bool wantsBack = m_active || m_viewOpen;
-    const bool backRequest =
-            isBackKey(input.key) || isBackKey(input.keycap) ||
-            (isBackspaceKey(input.key) && effectiveSymDown());
-    if (wantsBack && backRequest) {
-        event->accept();
-        debugLog(QString::fromLatin1("key_back_accept pressed=false keycap=0x%1 key=0x%2")
-                 .arg(input.keycap, 0, 16)
-                 .arg(input.key, 0, 16));
-    }
-
-    handleKeyInput(input);
-
-    if (wantsBack && backRequest) {
-        event->accept();
-    }
+    handleCascadesKeyEvent(event, false);
 }
 
 void RdpController::triggerLongPress()
@@ -1862,9 +1774,8 @@ void RdpController::poll()
         const bool frameMetricsChanged = firstFrame ||
                 width != m_frameWidth || height != m_frameHeight;
         if (!nativeFrameCopy.isEmpty() && m_nativeView) {
-            nativeRendered = m_nativeView->updateFrame(
-                        reinterpret_cast<const unsigned char*>(nativeFrameCopy.constData()),
-                        width, height, width * 4, generation);
+            nativeRendered = m_nativeView->updateFrame(nativeFrameCopy,
+                                                       width, height, generation);
             if (nativeRendered) {
                 if (m_frameImage.isValid()) {
                     m_frameImage.clear();
@@ -2043,12 +1954,12 @@ void RdpController::logInputIgnored(const QString& source)
 
 int RdpController::pointerFrameWidth() const
 {
-    return (m_frameWidth > 0) ? m_frameWidth : m_configWidth;
+    return frameWidth();
 }
 
 int RdpController::pointerFrameHeight() const
 {
-    return (m_frameHeight > 0) ? m_frameHeight : m_configHeight;
+    return frameHeight();
 }
 
 bool RdpController::ensurePointerInitialized()
@@ -2542,64 +2453,12 @@ bool RdpController::sendAsciiKey(int key)
 
 bool RdpController::debugLoggingEnabled() const
 {
-    return true;
+    return bb10rdp::debugLoggingEnabled();
 }
 
 void RdpController::debugLog(const QString& message) const
 {
-    if (!debugLoggingEnabled()) {
-        return;
-    }
-
-    QDir dir(QString::fromLatin1(kLogDir));
-    if (!dir.exists() && !dir.mkpath(QLatin1String("."))) {
-        return;
-    }
-
-    QFile file(dir.filePath(QString::fromLatin1(kLogFile)));
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
-        return;
-    }
-
-    QTextStream stream(&file);
-    stream << QDateTime::currentDateTime().toString(QLatin1String("yyyy-MM-dd hh:mm:ss"))
-           << QLatin1String(" ")
-           << message
-           << QLatin1String("\n");
-}
-
-bool RdpController::mapViewPoint(float localX, float localY, float viewWidth, float viewHeight,
-                                 int* frameX, int* frameY) const
-{
-    const int targetWidth = (m_frameWidth > 0) ? m_frameWidth : m_configWidth;
-    const int targetHeight = (m_frameHeight > 0) ? m_frameHeight : m_configHeight;
-    if (!frameX || !frameY || targetWidth <= 0 || targetHeight <= 0 ||
-            viewWidth <= 0.0f || viewHeight <= 0.0f) {
-        return false;
-    }
-
-    const double frameAspect = static_cast<double>(targetWidth) / static_cast<double>(targetHeight);
-    const double viewAspect = static_cast<double>(viewWidth) / static_cast<double>(viewHeight);
-    double imageWidth = viewWidth;
-    double imageHeight = viewHeight;
-    double offsetX = 0.0;
-    double offsetY = 0.0;
-
-    if (viewAspect > frameAspect) {
-        imageHeight = viewHeight;
-        imageWidth = imageHeight * frameAspect;
-        offsetX = (viewWidth - imageWidth) * 0.5;
-    } else {
-        imageWidth = viewWidth;
-        imageHeight = imageWidth / frameAspect;
-        offsetY = (viewHeight - imageHeight) * 0.5;
-    }
-
-    const double clampedX = qBound(0.0, (static_cast<double>(localX) - offsetX) / imageWidth, 1.0);
-    const double clampedY = qBound(0.0, (static_cast<double>(localY) - offsetY) / imageHeight, 1.0);
-    *frameX = qBound(0, static_cast<int>(std::floor(clampedX * (targetWidth - 1) + 0.5)), targetWidth - 1);
-    *frameY = qBound(0, static_cast<int>(std::floor(clampedY * (targetHeight - 1) + 0.5)), targetHeight - 1);
-    return true;
+    bb10rdp::debugLog(message);
 }
 
 bool RdpController::sendMouse(unsigned int flags, int x, int y)

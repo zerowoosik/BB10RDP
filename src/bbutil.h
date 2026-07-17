@@ -33,24 +33,6 @@ extern "C" {
 #endif
 
 /**
- * Initializes EGL
- *
- * @param libscreen context that will be used for EGL setup
- * @return EXIT_SUCCESS if initialization succeeded otherwise EXIT_FAILURE
- */
-int bbutil_init_egl(screen_context_t ctx);
-
-/**
- * Terminates EGL
- */
-void bbutil_terminate();
-
-/**
- * Swaps default bbutil window surface to the screen
- */
-void bbutil_swap();
-
-/**
  * Attaches bbutil text rendering to an EGL display/surface that was created by
  * another renderer. This avoids creating a second Screen window.
  */
@@ -58,7 +40,7 @@ void bbutil_use_existing_egl(EGLDisplay display, EGLSurface surface);
 
 /**
  * Loads the font from the specified font file.
- * NOTE: should be called after a successful return from bbutil_init() or bbutil_init_egl() call
+ * NOTE: requires bbutil_use_existing_egl() to have attached a valid EGL surface
  * @param font_file string indicating the absolute path of the font file
  * @param point_size used for glyph generation
  * @param dpi used for glyph generation
@@ -75,7 +57,7 @@ void bbutil_destroy_font(font_t* font);
 /**
  * Renders the specified message using current font starting from the specified
  * bottom left coordinates.
- * NOTE: must be called after a successful return from bbutil_init() or bbutil_init_egl() call
+ * NOTE: requires bbutil_use_existing_egl() to have attached a valid EGL surface
 
  *
  * @param font to use for rendering
@@ -87,7 +69,7 @@ void bbutil_render_text(font_t* font, const char* msg, float x, float y, float r
 
 /**
  * Returns the non-scaled width and height of a string
- * NOTE: must be called after a successful return from bbutil_init() or bbutil_init_egl() call
+ * NOTE: requires bbutil_use_existing_egl() to have attached a valid EGL surface
 
  *
  * @param font to use for measurement of a string size
@@ -96,40 +78,6 @@ void bbutil_render_text(font_t* font, const char* msg, float x, float y, float r
  * @param return pointer for height of a string
  */
 void bbutil_measure_text(font_t* font, const  char* msg, float* width, float* height);
-
-/**
- * Creates and loads a texture from a png file
- * NOTE: must be called after a successful return from bbutil_init() or bbutil_init_egl() call
-
- *
- * @param filename path to texture png
- * @param return width of texture
- * @param return height of texture
- * @param return gl texture handle
- * @return EXIT_SUCCESS if texture loading succeeded otherwise EXIT_FAILURE
- */
-
-int bbutil_load_texture(const char* filename, int* width, int* height, float* tex_x, float* tex_y, unsigned int* tex);
-
-/**
- * Returns dpi for a given screen
-
- *
- * @param ctx path libscreen context that corresponds to display of interest
- * @return dpi for a given screen
- */
-
-int bbutil_calculate_dpi(screen_context_t ctx);
-
-/**
- * Rotates the screen to a given angle
-
- *
- * @param angle to rotate screen surface to, must by 0, 90, 180, or 270
- * @return EXIT_SUCCESS if texture loading succeeded otherwise EXIT_FAILURE
- */
-
-int bbutil_rotate_screen_surface(int angle);
 
 #ifdef __cplusplus
 }

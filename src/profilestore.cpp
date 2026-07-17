@@ -1,10 +1,8 @@
 #include "profilestore.hpp"
+#include "debuglog.hpp"
 
-#include <QDateTime>
 #include <QDir>
-#include <QFile>
 #include <QSettings>
-#include <QTextStream>
 #include <QVariantMap>
 
 namespace
@@ -12,8 +10,6 @@ namespace
     const char* kOrganization = "BB10RDP";
     const char* kApplication = "BB10RDP";
     const char* kProfilesKey = "profiles";
-    const char* kLogDir = "/accounts/1000/shared/misc/BB10RDP";
-    const char* kLogFile = "BB10RDP-debug.log";
     const char* kProfileFile = "BB10RDP-profiles.ini";
 
     QString mapString(const QVariantMap& map, const char* key, const QString& fallback = QString())
@@ -23,7 +19,7 @@ namespace
 
     QString sharedSettingsPath()
     {
-        QDir dir(QString::fromLatin1(kLogDir));
+        QDir dir(QString::fromLatin1(bb10rdp::sharedDataDir()));
         if (!dir.exists()) {
             dir.mkpath(QLatin1String("."));
         }
@@ -128,28 +124,10 @@ void ProfileStore::saveProfiles(const QVariantList& profiles)
 
 void ProfileStore::log(const QString& message) const
 {
-    if (!debugLoggingEnabled()) {
-        return;
-    }
-
-    QDir dir(QString::fromLatin1(kLogDir));
-    if (!dir.exists() && !dir.mkpath(QLatin1String("."))) {
-        return;
-    }
-
-    QFile file(dir.filePath(QString::fromLatin1(kLogFile)));
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
-        return;
-    }
-
-    QTextStream stream(&file);
-    stream << QDateTime::currentDateTime().toString(QLatin1String("yyyy-MM-dd hh:mm:ss"))
-           << QLatin1String(" ")
-           << message
-           << QLatin1String("\n");
+    bb10rdp::debugLog(message);
 }
 
 bool ProfileStore::debugLoggingEnabled() const
 {
-    return true;
+    return bb10rdp::debugLoggingEnabled();
 }

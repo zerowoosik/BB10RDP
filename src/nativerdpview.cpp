@@ -2,6 +2,7 @@
 #include "bbutil.h"
 #include "profilestore.hpp"
 #include "rdpcontroller.hpp"
+#include "screeninputrouter.hpp"
 
 #include <bb/AbstractBpsEventHandler>
 #include <QDateTime>
@@ -11,28 +12,17 @@
 #include <bps/bps.h>
 #include <bps/screen.h>
 #include <cerrno>
-#include <cstring>
 
 namespace
 {
-    const int kNativeMaxTouches = 8;
     const float kNativeRdpWidth = 720.0f;
     const float kNativeRdpHeight = 720.0f;
-    const float kNativeTrackpadDigitalStep = 8.0f;
     const float kModifierIndicatorSize = 36.0f;
     const float kModifierIndicatorGap = 6.0f;
     const float kModifierIndicatorMargin = 10.0f;
     const int kUiFontPointSize = 15;
     const int kUiFontDpi = 96;
     const int kPointerRenderMinIntervalMs = 8;
-
-    struct NativeTouchPoint
-    {
-        bool active;
-        int id;
-        float x;
-        float y;
-    };
 }
 
 class NativeRdpInputBridge : public QObject, public bb::AbstractBpsEventHandler
@@ -43,18 +33,9 @@ public:
           m_controller(0),
           m_store(0),
           m_enabled(false),
-          m_havePosition(false),
-          m_lastX(0),
-          m_lastY(0),
-          m_lastButtons(0),
-          m_singleTouchPointerActive(false),
-          m_ignoreSingleTouchUntilRelease(false),
-          m_scrollActive(false),
-          m_scrollLastX(0.0f),
-          m_scrollLastY(0.0f),
+          m_router("native", false, kNativeRdpWidth, kNativeRdpHeight),
           m_eventLogCounter(0)
     {
-        clearTouches();
         subscribe(screen_get_domain());
     }
 
@@ -62,6 +43,7 @@ public:
     {
         m_controller = controller;
         m_store = store;
+        m_router.setTarget(controller, store);
     }
 
     void setEnabled(bool enabled)
@@ -71,9 +53,7 @@ public:
         }
 
         m_enabled = enabled;
-        m_havePosition = false;
-        m_lastButtons = 0;
-        clearTouches();
+        m_router.reset();
         log(QString::fromLatin1("native_input_bridge_enabled=%1 target=%2")
             .arg(enabled ? QLatin1String("true") : QLatin1String("false"))
             .arg(m_controller ? QLatin1String("yes") : QLatin1String("no")));
@@ -117,13 +97,13 @@ public:
         if (type == SCREEN_EVENT_MTOUCH_TOUCH ||
                 type == SCREEN_EVENT_MTOUCH_MOVE ||
                 type == SCREEN_EVENT_MTOUCH_RELEASE) {
-            handleTouchEvent(screenEvent, type);
+            m_router.handleTouchEvent(screenEvent, type);
             return;
         }
 
         if (type == SCREEN_EVENT_POINTER || type == SCREEN_EVENT_JOG ||
                 type == SCREEN_EVENT_GAMEPAD || type == SCREEN_EVENT_JOYSTICK) {
-            handleRelativeEvent(screenEvent, type);
+            m_router.handleRelativeEvent(screenEvent, type);
         }
     }
 
@@ -135,373 +115,10 @@ private:
         }
     }
 
-    void clearTouches()
-    {
-        for (int i = 0; i < kNativeMaxTouches; ++i) {
-            m_touches[i].active = false;
-            m_touches[i].id = -1;
-            m_touches[i].x = 0.0f;
-            m_touches[i].y = 0.0f;
-        }
-        m_singleTouchPointerActive = false;
-        m_ignoreSingleTouchUntilRelease = false;
-        m_scrollActive = false;
-        m_scrollLastX = 0.0f;
-        m_scrollLastY = 0.0f;
-    }
-
-    bool eventPosition(screen_event_t screenEvent, float* x, float* y) const
-    {
-        int position[2] = { 0, 0 };
-        if (!x || !y ||
-                screen_get_event_property_iv(screenEvent, SCREEN_PROPERTY_POSITION,
-                                             position) != 0) {
-            return false;
-        }
-
-        *x = static_cast<float>(position[0]);
-        *y = static_cast<float>(position[1]);
-        return true;
-    }
-
-    int eventTouchId(screen_event_t screenEvent) const
-    {
-        int touchId = 0;
-        if (screen_get_event_property_iv(screenEvent, SCREEN_PROPERTY_TOUCH_ID,
-                                         &touchId) != 0) {
-            return 0;
-        }
-        return touchId;
-    }
-
-    float pointerYFromScreen(float y) const
-    {
-        return kNativeRdpHeight - y;
-    }
-
-    int dpadButtons() const
-    {
-        return SCREEN_DPAD_UP_GAME_BUTTON |
-                SCREEN_DPAD_DOWN_GAME_BUTTON |
-                SCREEN_DPAD_LEFT_GAME_BUTTON |
-                SCREEN_DPAD_RIGHT_GAME_BUTTON;
-    }
-
-    int primaryButtons(int type, int buttons) const
-    {
-        if (type == SCREEN_EVENT_POINTER) {
-            return buttons & (SCREEN_LEFT_MOUSE_BUTTON | SCREEN_RIGHT_MOUSE_BUTTON);
-        }
-
-        return buttons & ~dpadButtons();
-    }
-
-    bool digitalDirectionDelta(int buttons, float* dx, float* dy) const
-    {
-        float x = 0.0f;
-        float y = 0.0f;
-
-        if (!dx || !dy) {
-            return false;
-        }
-
-        if (buttons & SCREEN_DPAD_LEFT_GAME_BUTTON) {
-            x -= kNativeTrackpadDigitalStep;
-        }
-        if (buttons & SCREEN_DPAD_RIGHT_GAME_BUTTON) {
-            x += kNativeTrackpadDigitalStep;
-        }
-        if (buttons & SCREEN_DPAD_UP_GAME_BUTTON) {
-            y -= kNativeTrackpadDigitalStep;
-        }
-        if (buttons & SCREEN_DPAD_DOWN_GAME_BUTTON) {
-            y += kNativeTrackpadDigitalStep;
-        }
-
-        *dx = x;
-        *dy = y;
-        return x != 0.0f || y != 0.0f;
-    }
-
-    NativeTouchPoint* findTouch(int touchId)
-    {
-        for (int i = 0; i < kNativeMaxTouches; ++i) {
-            if (m_touches[i].active && m_touches[i].id == touchId) {
-                return &m_touches[i];
-            }
-        }
-        return 0;
-    }
-
-    NativeTouchPoint* upsertTouch(int touchId, float x, float y)
-    {
-        NativeTouchPoint* touch = findTouch(touchId);
-        if (touch) {
-            touch->x = x;
-            touch->y = y;
-            return touch;
-        }
-
-        for (int i = 0; i < kNativeMaxTouches; ++i) {
-            if (!m_touches[i].active) {
-                m_touches[i].active = true;
-                m_touches[i].id = touchId;
-                m_touches[i].x = x;
-                m_touches[i].y = y;
-                return &m_touches[i];
-            }
-        }
-
-        log(QString::fromLatin1("native_touch_overflow id=%1 x=%2 y=%3")
-            .arg(touchId)
-            .arg(x, 0, 'f', 2)
-            .arg(y, 0, 'f', 2));
-        return 0;
-    }
-
-    void removeTouch(int touchId)
-    {
-        NativeTouchPoint* touch = findTouch(touchId);
-        if (!touch) {
-            return;
-        }
-
-        touch->active = false;
-        touch->id = -1;
-        touch->x = 0.0f;
-        touch->y = 0.0f;
-    }
-
-    int activeTouchCount() const
-    {
-        int count = 0;
-        for (int i = 0; i < kNativeMaxTouches; ++i) {
-            if (m_touches[i].active) {
-                ++count;
-            }
-        }
-        return count;
-    }
-
-    bool touchCentroid(float* x, float* y) const
-    {
-        int count = 0;
-        float sumX = 0.0f;
-        float sumY = 0.0f;
-
-        if (!x || !y) {
-            return false;
-        }
-
-        for (int i = 0; i < kNativeMaxTouches; ++i) {
-            if (!m_touches[i].active) {
-                continue;
-            }
-            sumX += m_touches[i].x;
-            sumY += m_touches[i].y;
-            ++count;
-        }
-
-        if (count < 2) {
-            return false;
-        }
-
-        *x = sumX / static_cast<float>(count);
-        *y = sumY / static_cast<float>(count);
-        return true;
-    }
-
-    void beginScrollIfReady(int type)
-    {
-        float cx = 0.0f;
-        float cy = 0.0f;
-        const int count = activeTouchCount();
-        if (count < 2 || !touchCentroid(&cx, &cy)) {
-            return;
-        }
-
-        m_controller->pointerCancel();
-        m_singleTouchPointerActive = false;
-        m_ignoreSingleTouchUntilRelease = true;
-        m_controller->screenScrollBegin(count, cx, cy, type);
-        m_scrollActive = true;
-        m_scrollLastX = cx;
-        m_scrollLastY = cy;
-        log(QString::fromLatin1("native_touch_scroll_begin touches=%1 centroid=%2,%3")
-            .arg(count)
-            .arg(cx, 0, 'f', 2)
-            .arg(cy, 0, 'f', 2));
-    }
-
-    void updateScroll(int type)
-    {
-        float cx = 0.0f;
-        float cy = 0.0f;
-        const int count = activeTouchCount();
-        if (count < 2 || !touchCentroid(&cx, &cy)) {
-            return;
-        }
-
-        if (!m_scrollActive) {
-            beginScrollIfReady(type);
-            return;
-        }
-
-        m_controller->screenScrollMove(cx - m_scrollLastX, cy - m_scrollLastY,
-                                       count, type);
-        m_scrollLastX = cx;
-        m_scrollLastY = cy;
-    }
-
-    void endScrollIfNeeded(int type)
-    {
-        const int count = activeTouchCount();
-        if (!m_scrollActive || count >= 2) {
-            return;
-        }
-
-        m_controller->screenScrollEnd(count, type);
-        m_scrollActive = false;
-        m_scrollLastX = 0.0f;
-        m_scrollLastY = 0.0f;
-        log(QString::fromLatin1("native_touch_scroll_end touches=%1").arg(count));
-    }
-
-    void handleTouchEvent(screen_event_t screenEvent, int type)
-    {
-        float x = 0.0f;
-        float y = 0.0f;
-        if (!eventPosition(screenEvent, &x, &y)) {
-            return;
-        }
-
-        const int touchId = eventTouchId(screenEvent);
-        if (type == SCREEN_EVENT_MTOUCH_TOUCH) {
-            upsertTouch(touchId, x, y);
-            const int count = activeTouchCount();
-            if (count >= 2) {
-                beginScrollIfReady(type);
-            } else if (count == 1 && !m_ignoreSingleTouchUntilRelease) {
-                m_controller->pointerDown(x, y, kNativeRdpWidth, kNativeRdpHeight);
-                m_singleTouchPointerActive = true;
-                log(QString::fromLatin1("native_touch_pointer_down id=%1 pos=%2,%3")
-                    .arg(touchId)
-                    .arg(x, 0, 'f', 2)
-                    .arg(y, 0, 'f', 2));
-            }
-            return;
-        }
-
-        if (type == SCREEN_EVENT_MTOUCH_MOVE) {
-            upsertTouch(touchId, x, y);
-            const int count = activeTouchCount();
-            if (count >= 2) {
-                updateScroll(type);
-            } else if (count == 1 && m_singleTouchPointerActive &&
-                       !m_ignoreSingleTouchUntilRelease) {
-                m_controller->pointerMove(x, y, kNativeRdpWidth, kNativeRdpHeight);
-            }
-            return;
-        }
-
-        if (type == SCREEN_EVENT_MTOUCH_RELEASE) {
-            const int countBeforeRelease = activeTouchCount();
-            if (m_scrollActive && countBeforeRelease >= 2) {
-                NativeTouchPoint* touch = findTouch(touchId);
-                if (touch) {
-                    touch->x = x;
-                    touch->y = y;
-                    updateScroll(type);
-                }
-            } else if (countBeforeRelease == 1 && m_singleTouchPointerActive &&
-                       !m_ignoreSingleTouchUntilRelease) {
-                m_controller->pointerUp(x, y, kNativeRdpWidth, kNativeRdpHeight);
-                log(QString::fromLatin1("native_touch_pointer_up id=%1 pos=%2,%3")
-                    .arg(touchId)
-                    .arg(x, 0, 'f', 2)
-                    .arg(y, 0, 'f', 2));
-            }
-
-            removeTouch(touchId);
-            endScrollIfNeeded(type);
-            if (activeTouchCount() == 0) {
-                m_singleTouchPointerActive = false;
-                m_ignoreSingleTouchUntilRelease = false;
-            }
-        }
-    }
-
-    void handleRelativeEvent(screen_event_t screenEvent, int type)
-    {
-        int buttons = m_lastButtons;
-        int position[2] = { 0, 0 };
-        int displacement[2] = { 0, 0 };
-        bool havePosition = false;
-        bool haveDisplacement = false;
-        float dx = 0.0f;
-        float dy = 0.0f;
-
-        screen_get_event_property_iv(screenEvent, SCREEN_PROPERTY_BUTTONS, &buttons);
-        haveDisplacement =
-                screen_get_event_property_iv(screenEvent, SCREEN_PROPERTY_DISPLACEMENT,
-                                             displacement) == 0;
-        havePosition =
-                screen_get_event_property_iv(screenEvent, SCREEN_PROPERTY_POSITION,
-                                             position) == 0;
-
-        if (haveDisplacement && (displacement[0] != 0 || displacement[1] != 0)) {
-            dx = static_cast<float>(displacement[0]);
-            dy = static_cast<float>(displacement[1]);
-        } else if (type != SCREEN_EVENT_POINTER &&
-                   digitalDirectionDelta(buttons, &dx, &dy)) {
-            haveDisplacement = true;
-        } else if (havePosition && m_havePosition) {
-            dx = static_cast<float>(position[0] - m_lastX);
-            dy = static_cast<float>(position[1] - m_lastY);
-        }
-
-        if (havePosition) {
-            m_havePosition = true;
-            m_lastX = position[0];
-            m_lastY = position[1];
-        }
-
-        const bool wasPressed = primaryButtons(type, m_lastButtons) != 0;
-        const bool isPressed = primaryButtons(type, buttons) != 0;
-        if (wasPressed != isPressed) {
-            m_controller->screenTrackpadButton(isPressed, buttons, type);
-        }
-
-        if (dx != 0.0f || dy != 0.0f) {
-            m_controller->screenTrackpadMove(dx, dy, type);
-        }
-
-        if (dx != 0.0f || dy != 0.0f || wasPressed != isPressed) {
-            log(QString::fromLatin1("native_trackpad_event type=%1 dx=%2 dy=%3 buttons=0x%4 disp=%5 pos=%6")
-                .arg(type)
-                .arg(dx, 0, 'f', 2)
-                .arg(dy, 0, 'f', 2)
-                .arg(buttons, 0, 16)
-                .arg(haveDisplacement ? QLatin1String("yes") : QLatin1String("no"))
-                .arg(havePosition ? QLatin1String("yes") : QLatin1String("no")));
-        }
-
-        m_lastButtons = buttons;
-    }
-
     RdpController* m_controller;
     ProfileStore* m_store;
     bool m_enabled;
-    bool m_havePosition;
-    int m_lastX;
-    int m_lastY;
-    int m_lastButtons;
-    NativeTouchPoint m_touches[kNativeMaxTouches];
-    bool m_singleTouchPointerActive;
-    bool m_ignoreSingleTouchUntilRelease;
-    bool m_scrollActive;
-    float m_scrollLastX;
-    float m_scrollLastY;
+    ScreenInputRouter m_router;
     int m_eventLogCounter;
 };
 
@@ -580,7 +197,6 @@ bool NativeRdpView::failAndDestroy(const QString& message)
 {
     fail(message);
     destroyWindow();
-    m_lastError = message;
     return false;
 }
 
@@ -940,24 +556,17 @@ bool NativeRdpView::initializeGlResources()
     return true;
 }
 
-bool NativeRdpView::updateFrame(const unsigned char* pixels, int width, int height,
-                                int stride, unsigned int generation)
+bool NativeRdpView::updateFrame(const QByteArray& pixels, int width, int height,
+                                unsigned int generation)
 {
-    if (!m_ready || !pixels || width <= 0 || height <= 0 || stride < width * 4) {
+    if (!m_ready || width <= 0 || height <= 0 ||
+            pixels.size() < width * 4 * height) {
         return false;
     }
 
-    const int rowBytes = width * 4;
-    const int needed = rowBytes * height;
-    if (m_framePixels.size() != needed) {
-        m_framePixels.resize(needed);
-    }
-
-    unsigned char* target = reinterpret_cast<unsigned char*>(m_framePixels.data());
-    for (int row = 0; row < height; ++row) {
-        std::memcpy(target + (row * rowBytes),
-                    pixels + (row * stride), rowBytes);
-    }
+    // Tightly packed RGBA rows; QByteArray is implicitly shared, so this
+    // keeps the poll-side copy alive without another full-frame memcpy.
+    m_framePixels = pixels;
 
     m_frameWidth = width;
     m_frameHeight = height;
