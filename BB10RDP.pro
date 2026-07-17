@@ -25,6 +25,7 @@ LIBS += \
     -lcrypto \
     -lz \
     -lpng \
+    -lasound \
     -lsocket \
     -lEGL \
     -lGLESv2 \

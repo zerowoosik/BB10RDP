@@ -50,6 +50,7 @@ config_pri_source_group1 {
         $$quote($$BASEDIR/src/profilestore.cpp) \
         $$quote($$BASEDIR/src/rdp_client.c) \
         $$quote($$BASEDIR/src/rdpcontroller.cpp) \
+        $$quote($$BASEDIR/src/rdpsnd_channel.c) \
         $$quote($$BASEDIR/src/screeninputrouter.cpp)
 
     HEADERS += \
@@ -60,6 +61,7 @@ config_pri_source_group1 {
         $$quote($$BASEDIR/src/profilestore.hpp) \
         $$quote($$BASEDIR/src/rdp_client.h) \
         $$quote($$BASEDIR/src/rdpcontroller.hpp) \
+        $$quote($$BASEDIR/src/rdpsnd_channel.h) \
         $$quote($$BASEDIR/src/screeninputrouter.hpp)
 }
 

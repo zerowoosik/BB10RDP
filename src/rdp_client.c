@@ -1,4 +1,5 @@
 #include "rdp_client.h"
+#include "rdpsnd_channel.h"
 
 #include <pthread.h>
 #include <errno.h>
@@ -291,6 +292,22 @@ static void debug_log_openssl_errors(void)
 #define debug_log_printf(...) ((void)0)
 #define debug_log_openssl_errors() ((void)0)
 #endif
+
+void bb_rdpsnd_debug_log(const char* fmt, ...)
+{
+#if defined(VARIANT_g) || !defined(QT_NO_DEBUG)
+    va_list ap;
+    char message[512];
+
+    va_start(ap, fmt);
+    vsnprintf(message, sizeof(message), fmt, ap);
+    va_end(ap);
+
+    debug_log_printf("%s", message);
+#else
+    (void)fmt;
+#endif
+}
 
 static void secure_zero_memory(void* ptr, size_t size)
 {
@@ -2553,6 +2570,7 @@ static BOOL bb_load_channels(freerdp* instance)
 {
     rdpChannels* channels;
     rdpSettings* settings;
+    BbRdpContext* bb;
 
     debug_log_printf("channel_load_static begin");
 
@@ -2562,6 +2580,7 @@ static BOOL bb_load_channels(freerdp* instance)
         return FALSE;
     }
 
+    bb = (BbRdpContext*)instance->context;
     channels = instance->context->channels;
     settings = instance->context->settings;
     if (!channels || !settings)
@@ -2571,36 +2590,48 @@ static BOOL bb_load_channels(freerdp* instance)
         return FALSE;
     }
 
-#if BB_HAS_RDPGFX_CLIENT
-    if (freerdp_settings_get_bool(settings, FreeRDP_SupportGraphicsPipeline))
-    {
-        const char* const rdpgfx_channel[] = { RDPGFX_CHANNEL_NAME };
+    /* Audio playback is optional: a load failure must not kill the session. */
+    if (bb_rdpsnd_channel_load(channels, settings))
+        debug_log_printf("rdpsnd_channel_loaded in_app=true");
+    else
+        debug_log_printf("rdpsnd_channel_load_failed audio_disabled=true");
 
-        if (!freerdp_client_add_dynamic_channel(settings, 1, rdpgfx_channel))
+    if (bb->client && bb->client->config.remote_app &&
+        bb->client->config.remote_app_program[0])
+    {
+#if BB_HAS_RDPGFX_CLIENT
+        if (freerdp_settings_get_bool(settings, FreeRDP_SupportGraphicsPipeline))
         {
-            debug_log_printf("channel_dynamic_add failed name=\"%s\"", RDPGFX_CHANNEL_NAME);
-            return FALSE;
+            const char* const rdpgfx_channel[] = { RDPGFX_CHANNEL_NAME };
+
+            if (!freerdp_client_add_dynamic_channel(settings, 1, rdpgfx_channel))
+            {
+                debug_log_printf("channel_dynamic_add failed name=\"%s\"",
+                                 RDPGFX_CHANNEL_NAME);
+                return FALSE;
+            }
+            if (!freerdp_settings_set_bool(settings, FreeRDP_SupportDynamicChannels, TRUE))
+                return FALSE;
+            debug_log_printf("channel_dynamic_add name=\"%s\" dynamic_channel_count=%u",
+                             RDPGFX_CHANNEL_NAME,
+                             (unsigned int)freerdp_settings_get_uint32(
+                                 settings, FreeRDP_DynamicChannelCount));
         }
-        if (!freerdp_settings_set_bool(settings, FreeRDP_SupportDynamicChannels, TRUE))
-            return FALSE;
-        debug_log_printf("channel_dynamic_add name=\"%s\" dynamic_channel_count=%u",
-                         RDPGFX_CHANNEL_NAME,
-                         (unsigned int)freerdp_settings_get_uint32(
-                             settings, FreeRDP_DynamicChannelCount));
-    }
 #endif
 
-    if (!bb_load_static_channel_direct(channels, settings, RAIL_SVC_CHANNEL_NAME, settings))
-        return FALSE;
+        if (!bb_load_static_channel_direct(channels, settings, RAIL_SVC_CHANNEL_NAME,
+                                           settings))
+            return FALSE;
 
 #if BB_HAS_RDPGFX_CLIENT
-    if (freerdp_settings_get_bool(settings, FreeRDP_SupportDynamicChannels))
-    {
-        if (!bb_load_static_channel_direct(channels, settings,
-                                           DRDYNVC_SVC_CHANNEL_NAME, settings))
-            return FALSE;
-    }
+        if (freerdp_settings_get_bool(settings, FreeRDP_SupportDynamicChannels))
+        {
+            if (!bb_load_static_channel_direct(channels, settings,
+                                               DRDYNVC_SVC_CHANNEL_NAME, settings))
+                return FALSE;
+        }
 #endif
+    }
 
     debug_log_printf("channel_load_static end static_channel_count=%u dynamic_channel_count=%u "
                      "support_dynamic=%s",
@@ -2666,6 +2697,9 @@ static BOOL bb_pre_connect(freerdp* instance)
     if (!apply_tls_compat_settings(settings, "pre_connect"))
         return FALSE;
 #if BB_HAS_RAIL_CLIENT
+    /* Always load channels: rdpsnd audio is wanted for every session, the
+     * RAIL/RDPGFX channels only when a RemoteApp profile asks for them. */
+    instance->LoadChannels = bb_load_channels;
     if (bb && bb->client && bb->client->config.remote_app &&
         bb->client->config.remote_app_program[0])
     {
@@ -2679,7 +2713,6 @@ static BOOL bb_pre_connect(freerdp* instance)
 #endif
 #endif
 
-        instance->LoadChannels = bb_load_channels;
         if (freerdp_register_addin_provider(freerdp_channels_load_static_addin_entry, 0) !=
             CHANNEL_RC_OK)
         {
@@ -3186,6 +3219,10 @@ static bool configure_settings(RdpClient* client, freerdp* instance)
     if (!freerdp_settings_set_bool(settings, FreeRDP_AutoLogonEnabled, TRUE))
         return false;
     if (!freerdp_settings_set_bool(settings, FreeRDP_PromptForCredentials, FALSE))
+        return false;
+    if (!freerdp_settings_set_bool(settings, FreeRDP_AudioPlayback, TRUE))
+        return false;
+    if (!freerdp_settings_set_bool(settings, FreeRDP_RemoteConsoleAudio, FALSE))
         return false;
     if (!freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, (UINT32)client->config.width))
         return false;
