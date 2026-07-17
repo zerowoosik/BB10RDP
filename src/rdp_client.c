@@ -2592,7 +2592,9 @@ static BOOL bb_load_channels(freerdp* instance)
 
     /* Audio playback is optional: a load failure must not kill the session. */
     if (bb_rdpsnd_channel_load(channels, settings))
-        debug_log_printf("rdpsnd_channel_loaded in_app=true");
+        debug_log_printf("rdpsnd_channel_loaded in_app=true mcs_channel_count=%u",
+                         (unsigned int)freerdp_settings_get_uint32(settings,
+                                                                   FreeRDP_ChannelCount));
     else
         debug_log_printf("rdpsnd_channel_load_failed audio_disabled=true");
 
@@ -2803,6 +2805,12 @@ static BOOL bb_post_connect(freerdp* instance)
                          "monitored=true non_monitored=true");
     }
 #endif
+
+    debug_log_printf("post_connect mcs_channel_count=%u audio_playback=%s",
+                     (unsigned int)freerdp_settings_get_uint32(
+                         context->settings, FreeRDP_ChannelCount),
+                     freerdp_settings_get_bool(context->settings, FreeRDP_AudioPlayback) ?
+                         "true" : "false");
 
     set_client_status(bb->client, RDP_CLIENT_STATE_CONNECTED, "Connected");
     return TRUE;

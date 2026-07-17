@@ -686,6 +686,10 @@ static void bb_rdpsnd_process_pdu(BbRdpsndPlugin* plugin, const BYTE* data, UINT
     if (body_length > body_size)
         body_length = body_size;
 
+    bb_rdpsnd_debug_log("rdpsnd_pdu type=0x%02x body_size=%u length=%u",
+                        (unsigned int)msg_type, (unsigned int)body_size,
+                        (unsigned int)length);
+
     switch (msg_type)
     {
         case BB_SNDC_FORMATS:
@@ -813,9 +817,25 @@ static VOID VCAPITYPE bb_rdpsnd_open_event(LPVOID lpUserParam, DWORD openHandle,
                                            UINT32 totalLength, UINT32 dataFlags)
 {
     BbRdpsndPlugin* plugin = (BbRdpsndPlugin*)lpUserParam;
+    static unsigned int event_log_counter = 0;
+
+    if (event_log_counter < 64 || (event_log_counter % 32u) == 0)
+    {
+        bb_rdpsnd_debug_log("rdpsnd_open_event n=%u event=%u handle=%u len=%u total=%u flags=0x%x",
+                            event_log_counter, event, (unsigned int)openHandle,
+                            (unsigned int)dataLength, (unsigned int)totalLength,
+                            (unsigned int)dataFlags);
+    }
+    event_log_counter++;
 
     if (!plugin || plugin->open_handle != openHandle)
+    {
+        bb_rdpsnd_debug_log("rdpsnd_open_event_mismatch plugin=%p expected=%u got=%u",
+                            (void*)plugin,
+                            plugin ? (unsigned int)plugin->open_handle : 0u,
+                            (unsigned int)openHandle);
         return;
+    }
 
     switch (event)
     {
@@ -852,8 +872,13 @@ static VOID VCAPITYPE bb_rdpsnd_init_event(LPVOID lpUserParam, LPVOID pInitHandl
     (void)pData;
     (void)dataLength;
 
+    bb_rdpsnd_debug_log("rdpsnd_init_event event=%u", event);
+
     if (!plugin || plugin->init_handle != pInitHandle)
+    {
+        bb_rdpsnd_debug_log("rdpsnd_init_event_mismatch plugin=%p", (void*)plugin);
         return;
+    }
 
     switch (event)
     {
