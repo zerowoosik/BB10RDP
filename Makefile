@@ -2,7 +2,7 @@ APP_NAME := BB10RDP
 QNX_HOST ?= C:/bbndk_api/host_10_3_1_12/win32/x86
 QNX_TARGET ?= C:/bbndk_api/target_10_3_1_995/qnx6
 PLATFORM_VERSION ?= 10.3.1.995
-OUTPUT_DIR ?= ../../../outputs
+OUTPUT_DIR ?= .
 QNX_HOST_FWD := $(subst \,/,$(QNX_HOST))
 QNX_TARGET_FWD := $(subst \,/,$(QNX_TARGET))
 
