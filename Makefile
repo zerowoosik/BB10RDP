@@ -33,6 +33,8 @@ package-debug: debug
 	mkdir -p $(OUTPUT_DIR)
 	$(PACKAGER) -devMode -package $(OUTPUT_DIR)/$(APP_NAME)-device-debug-devmode.bar bar-descriptor.xml -platformVersion $(PLATFORM_VERSION) -configuration Device-Debug
 
+# -devMode: BlackBerry signing servers are gone, so an unsigned release BAR can
+# no longer be produced/installed; devMode packaging keeps it sideloadable.
 package-release: release
 	mkdir -p $(OUTPUT_DIR)
-	$(PACKAGER) -package $(OUTPUT_DIR)/$(APP_NAME)-device-release.bar bar-descriptor.xml -platformVersion $(PLATFORM_VERSION) -configuration Device-Release
+	$(PACKAGER) -devMode -package $(OUTPUT_DIR)/$(APP_NAME)-device-release.bar bar-descriptor.xml -platformVersion $(PLATFORM_VERSION) -configuration Device-Release
