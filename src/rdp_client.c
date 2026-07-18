@@ -2598,6 +2598,18 @@ static BOOL bb_load_channels(freerdp* instance)
     else
         debug_log_printf("rdpsnd_channel_load_failed audio_disabled=true");
 
+#if BB_HAS_RDPGFX_CLIENT
+    /* Always announce dynamic-channel support: Windows 10 servers pick the
+     * audio transport from it and never fall back to the static rdpsnd
+     * channel for a DVC-less client that claims a modern RDP version.
+     * DVC opens we do not handle are simply refused by drdynvc. */
+    if (bb_load_static_channel_direct(channels, settings, DRDYNVC_SVC_CHANNEL_NAME,
+                                      settings))
+        debug_log_printf("drdynvc_channel_loaded always_on=true");
+    else
+        debug_log_printf("drdynvc_channel_load_failed");
+#endif
+
     if (bb->client && bb->client->config.remote_app &&
         bb->client->config.remote_app_program[0])
     {
@@ -2612,8 +2624,6 @@ static BOOL bb_load_channels(freerdp* instance)
                                  RDPGFX_CHANNEL_NAME);
                 return FALSE;
             }
-            if (!freerdp_settings_set_bool(settings, FreeRDP_SupportDynamicChannels, TRUE))
-                return FALSE;
             debug_log_printf("channel_dynamic_add name=\"%s\" dynamic_channel_count=%u",
                              RDPGFX_CHANNEL_NAME,
                              (unsigned int)freerdp_settings_get_uint32(
@@ -2624,15 +2634,6 @@ static BOOL bb_load_channels(freerdp* instance)
         if (!bb_load_static_channel_direct(channels, settings, RAIL_SVC_CHANNEL_NAME,
                                            settings))
             return FALSE;
-
-#if BB_HAS_RDPGFX_CLIENT
-        if (freerdp_settings_get_bool(settings, FreeRDP_SupportDynamicChannels))
-        {
-            if (!bb_load_static_channel_direct(channels, settings,
-                                               DRDYNVC_SVC_CHANNEL_NAME, settings))
-                return FALSE;
-        }
-#endif
     }
 
     debug_log_printf("channel_load_static end static_channel_count=%u dynamic_channel_count=%u "
@@ -3231,6 +3232,8 @@ static bool configure_settings(RdpClient* client, freerdp* instance)
     if (!freerdp_settings_set_bool(settings, FreeRDP_AudioPlayback, TRUE))
         return false;
     if (!freerdp_settings_set_bool(settings, FreeRDP_RemoteConsoleAudio, FALSE))
+        return false;
+    if (!freerdp_settings_set_bool(settings, FreeRDP_SupportDynamicChannels, TRUE))
         return false;
     if (!freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, (UINT32)client->config.width))
         return false;
