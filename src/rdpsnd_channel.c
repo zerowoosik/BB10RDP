@@ -598,8 +598,15 @@ static void bb_rdpsnd_process_server_formats(BbRdpsndPlugin* plugin, const BYTE*
     if (length < 20)
         return;
 
-    server_format_count = bb_get_u16(body + 18);
-    plugin->server_version = bb_get_u16(body + 21);
+    /*
+     * body points past the four-byte SNDPROLOG.  The fixed portion of
+     * TS_SND_FORMATS therefore stores wNumberOfFormats at body + 14 and
+     * wVersion at body + 17; using the full-PDU offsets here skips four
+     * bytes into the first WAVEFORMATEX and makes every server advertise
+     * zero usable formats.
+     */
+    server_format_count = bb_get_u16(body + 14);
+    plugin->server_version = bb_get_u16(body + 17);
 
     if (plugin->format_count > 0)
     {
