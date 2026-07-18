@@ -14,7 +14,9 @@
 #include <freerdp/freerdp.h>
 #include <freerdp/channels/rdpsnd.h>
 #include <freerdp/client/channels.h>
+#include <freerdp/dvc.h>
 #include <freerdp/svc.h>
+#include <winpr/stream.h>
 
 /* MS-RDPEA message types (SNDPROLOG msgType) */
 #define BB_SNDC_CLOSE 0x01
@@ -72,6 +74,8 @@ typedef struct
     LPVOID init_handle;
     DWORD open_handle;
     bool channel_open;
+    bool dynamic;
+    IWTSVirtualChannel* dvc_channel;
 
     /* SVC fragment reassembly */
     BYTE* recv_buffer;
@@ -105,6 +109,31 @@ typedef struct
     int pcm_format_no; /* -1 = closed */
 } BbRdpsndPlugin;
 
+typedef struct BbRdpsndDvcPlugin BbRdpsndDvcPlugin;
+
+typedef struct
+{
+    IWTSListenerCallback iface;
+    BbRdpsndDvcPlugin* owner;
+} BbRdpsndDvcListenerCallback;
+
+typedef struct
+{
+    IWTSVirtualChannelCallback iface;
+    BbRdpsndDvcPlugin* owner;
+    IWTSVirtualChannel* channel;
+} BbRdpsndDvcChannelCallback;
+
+struct BbRdpsndDvcPlugin
+{
+    IWTSPlugin iface;
+    IWTSVirtualChannelManager* manager;
+    IWTSListener* listener;
+    BbRdpsndDvcListenerCallback* listener_callback;
+    BbRdpsndDvcChannelCallback* channel_callback;
+    BbRdpsndPlugin* protocol;
+};
+
 static UINT16 bb_get_u16(const BYTE* p)
 {
     return (UINT16)((UINT16)p[0] | ((UINT16)p[1] << 8));
@@ -124,6 +153,19 @@ static void bb_put_u32(BYTE* p, UINT32 v)
     p[3] = (BYTE)((v >> 24) & 0xFF);
 }
 
+static BbRdpsndPlugin* bb_rdpsnd_alloc_protocol(void)
+{
+    BbRdpsndPlugin* plugin = (BbRdpsndPlugin*)calloc(1, sizeof(BbRdpsndPlugin));
+
+    if (!plugin)
+        return NULL;
+
+    plugin->pcm_format_no = -1;
+    pthread_mutex_init(&plugin->lock, NULL);
+    pthread_cond_init(&plugin->cond, NULL);
+    return plugin;
+}
+
 /* ------------------------------------------------------------------ */
 /* channel send helpers                                               */
 
@@ -134,6 +176,20 @@ static bool bb_rdpsnd_send(BbRdpsndPlugin* plugin, const BYTE* data, UINT32 leng
 
     if (!plugin->channel_open)
         return false;
+
+    if (plugin->dynamic)
+    {
+        if (!plugin->dvc_channel || !plugin->dvc_channel->Write)
+            return false;
+
+        rc = plugin->dvc_channel->Write(plugin->dvc_channel, length, data, NULL);
+        if (rc != CHANNEL_RC_OK)
+        {
+            bb_rdpsnd_debug_log("rdpsnd_dvc_write_failed rc=%u", (unsigned int)rc);
+            return false;
+        }
+        return true;
+    }
 
     copy = (BYTE*)malloc(length);
     if (!copy)
@@ -857,11 +913,257 @@ static VOID VCAPITYPE bb_rdpsnd_open_event(LPVOID lpUserParam, DWORD openHandle,
 
 static void bb_rdpsnd_free(BbRdpsndPlugin* plugin)
 {
+    if (!plugin)
+        return;
+
     bb_rdpsnd_thread_stop(plugin);
     pthread_mutex_destroy(&plugin->lock);
     pthread_cond_destroy(&plugin->cond);
     free(plugin->recv_buffer);
     free(plugin);
+}
+
+/* ------------------------------------------------------------------ */
+/* AUDIO_PLAYBACK_DVC transport                                       */
+
+static UINT bb_rdpsnd_dvc_on_open(IWTSVirtualChannelCallback* callback_iface)
+{
+    BbRdpsndDvcChannelCallback* callback =
+        (BbRdpsndDvcChannelCallback*)callback_iface;
+    BbRdpsndPlugin* protocol;
+
+    if (!callback || !callback->owner || !callback->owner->protocol)
+        return ERROR_INVALID_PARAMETER;
+
+    protocol = callback->owner->protocol;
+    protocol->dynamic = true;
+    protocol->dvc_channel = callback->channel;
+    protocol->channel_open = true;
+    bb_rdpsnd_reset_protocol_state(protocol);
+    bb_rdpsnd_thread_start(protocol);
+    bb_rdpsnd_debug_log("rdpsnd_dvc_open channel=%p", (void*)callback->channel);
+    return CHANNEL_RC_OK;
+}
+
+static UINT bb_rdpsnd_dvc_on_data_received(IWTSVirtualChannelCallback* callback_iface,
+                                            wStream* data)
+{
+    BbRdpsndDvcChannelCallback* callback =
+        (BbRdpsndDvcChannelCallback*)callback_iface;
+    size_t length;
+
+    if (!callback || !callback->owner || !callback->owner->protocol || !data)
+        return ERROR_INVALID_PARAMETER;
+
+    length = Stream_GetRemainingLength(data);
+    if (length > UINT32_MAX)
+        return ERROR_BAD_LENGTH;
+
+    bb_rdpsnd_debug_log("rdpsnd_dvc_data length=%u", (unsigned int)length);
+    if (length > 0)
+    {
+        bb_rdpsnd_handle_data(callback->owner->protocol,
+                              (const BYTE*)Stream_Pointer(data),
+                              (UINT32)length, (UINT32)length,
+                              CHANNEL_FLAG_FIRST | CHANNEL_FLAG_LAST);
+    }
+    return CHANNEL_RC_OK;
+}
+
+static UINT bb_rdpsnd_dvc_on_close(IWTSVirtualChannelCallback* callback_iface)
+{
+    BbRdpsndDvcChannelCallback* callback =
+        (BbRdpsndDvcChannelCallback*)callback_iface;
+    BbRdpsndDvcPlugin* owner;
+
+    if (!callback)
+        return ERROR_INVALID_PARAMETER;
+
+    owner = callback->owner;
+    if (owner && owner->protocol)
+    {
+        bb_rdpsnd_thread_stop(owner->protocol);
+        owner->protocol->channel_open = false;
+        owner->protocol->dvc_channel = NULL;
+        bb_rdpsnd_recv_reset(owner->protocol);
+    }
+    if (owner && owner->channel_callback == callback)
+        owner->channel_callback = NULL;
+
+    bb_rdpsnd_debug_log("rdpsnd_dvc_close");
+    free(callback);
+    return CHANNEL_RC_OK;
+}
+
+static UINT bb_rdpsnd_dvc_on_new_channel(IWTSListenerCallback* listener_iface,
+                                         IWTSVirtualChannel* channel, BYTE* data,
+                                         BOOL* accept,
+                                         IWTSVirtualChannelCallback** callback_iface)
+{
+    BbRdpsndDvcListenerCallback* listener =
+        (BbRdpsndDvcListenerCallback*)listener_iface;
+    BbRdpsndDvcChannelCallback* callback;
+
+    (void)data;
+
+    if (!listener || !listener->owner || !channel || !accept || !callback_iface)
+        return ERROR_INVALID_PARAMETER;
+    if (listener->owner->channel_callback)
+        return ERROR_ALREADY_EXISTS;
+
+    callback = (BbRdpsndDvcChannelCallback*)calloc(1, sizeof(*callback));
+    if (!callback)
+        return CHANNEL_RC_NO_MEMORY;
+
+    callback->iface.OnOpen = bb_rdpsnd_dvc_on_open;
+    callback->iface.OnDataReceived = bb_rdpsnd_dvc_on_data_received;
+    callback->iface.OnClose = bb_rdpsnd_dvc_on_close;
+    callback->owner = listener->owner;
+    callback->channel = channel;
+    listener->owner->channel_callback = callback;
+    *accept = TRUE;
+    *callback_iface = &callback->iface;
+    bb_rdpsnd_debug_log("rdpsnd_dvc_accept channel=%p", (void*)channel);
+    return CHANNEL_RC_OK;
+}
+
+static UINT bb_rdpsnd_dvc_initialize(IWTSPlugin* plugin_iface,
+                                     IWTSVirtualChannelManager* manager)
+{
+    BbRdpsndDvcPlugin* plugin = (BbRdpsndDvcPlugin*)plugin_iface;
+    UINT rc;
+
+    if (!plugin || !manager || !manager->CreateListener)
+        return ERROR_INVALID_PARAMETER;
+
+    plugin->listener_callback =
+        (BbRdpsndDvcListenerCallback*)calloc(1, sizeof(*plugin->listener_callback));
+    if (!plugin->listener_callback)
+        return CHANNEL_RC_NO_MEMORY;
+
+    plugin->manager = manager;
+    plugin->listener_callback->iface.OnNewChannelConnection =
+        bb_rdpsnd_dvc_on_new_channel;
+    plugin->listener_callback->owner = plugin;
+    rc = manager->CreateListener(manager, RDPSND_DVC_CHANNEL_NAME, 0,
+                                 &plugin->listener_callback->iface,
+                                 &plugin->listener);
+    if (rc != CHANNEL_RC_OK)
+    {
+        free(plugin->listener_callback);
+        plugin->listener_callback = NULL;
+        bb_rdpsnd_debug_log("rdpsnd_dvc_listener_failed rc=%u", (unsigned int)rc);
+        return rc;
+    }
+
+    bb_rdpsnd_debug_log("rdpsnd_dvc_listener_ready name=\"%s\"",
+                        RDPSND_DVC_CHANNEL_NAME);
+    return CHANNEL_RC_OK;
+}
+
+static UINT bb_rdpsnd_dvc_connected(IWTSPlugin* plugin_iface)
+{
+    (void)plugin_iface;
+    return CHANNEL_RC_OK;
+}
+
+static UINT bb_rdpsnd_dvc_disconnected(IWTSPlugin* plugin_iface,
+                                       DWORD disconnect_code)
+{
+    BbRdpsndDvcPlugin* plugin = (BbRdpsndDvcPlugin*)plugin_iface;
+
+    (void)disconnect_code;
+    if (plugin && plugin->protocol)
+    {
+        bb_rdpsnd_thread_stop(plugin->protocol);
+        plugin->protocol->channel_open = false;
+        plugin->protocol->dvc_channel = NULL;
+        bb_rdpsnd_recv_reset(plugin->protocol);
+    }
+    return CHANNEL_RC_OK;
+}
+
+static UINT bb_rdpsnd_dvc_attached(IWTSPlugin* plugin_iface)
+{
+    (void)plugin_iface;
+    return CHANNEL_RC_OK;
+}
+
+static UINT bb_rdpsnd_dvc_detached(IWTSPlugin* plugin_iface)
+{
+    (void)plugin_iface;
+    return CHANNEL_RC_OK;
+}
+
+static UINT bb_rdpsnd_dvc_terminated(IWTSPlugin* plugin_iface)
+{
+    BbRdpsndDvcPlugin* plugin = (BbRdpsndDvcPlugin*)plugin_iface;
+
+    if (!plugin)
+        return CHANNEL_RC_OK;
+
+    if (plugin->manager && plugin->listener && plugin->manager->DestroyListener)
+        plugin->manager->DestroyListener(plugin->manager, plugin->listener);
+    free(plugin->channel_callback);
+    free(plugin->listener_callback);
+    bb_rdpsnd_free(plugin->protocol);
+    bb_rdpsnd_debug_log("rdpsnd_dvc_terminated");
+    free(plugin);
+    return CHANNEL_RC_OK;
+}
+
+static UINT VCAPITYPE bb_rdpsnd_dvc_plugin_entry(IDRDYNVC_ENTRY_POINTS* entry_points)
+{
+    BbRdpsndDvcPlugin* plugin;
+    UINT rc;
+
+    if (!entry_points || !entry_points->RegisterPlugin || !entry_points->GetPlugin)
+        return ERROR_INVALID_PARAMETER;
+    if (entry_points->GetPlugin(entry_points, BB_RDPSND_DVC_PLUGIN_NAME))
+        return CHANNEL_RC_OK;
+
+    plugin = (BbRdpsndDvcPlugin*)calloc(1, sizeof(*plugin));
+    if (!plugin)
+        return CHANNEL_RC_NO_MEMORY;
+    plugin->protocol = bb_rdpsnd_alloc_protocol();
+    if (!plugin->protocol)
+    {
+        free(plugin);
+        return CHANNEL_RC_NO_MEMORY;
+    }
+
+    plugin->protocol->dynamic = true;
+    plugin->iface.Initialize = bb_rdpsnd_dvc_initialize;
+    plugin->iface.Connected = bb_rdpsnd_dvc_connected;
+    plugin->iface.Disconnected = bb_rdpsnd_dvc_disconnected;
+    plugin->iface.Terminated = bb_rdpsnd_dvc_terminated;
+    plugin->iface.Attached = bb_rdpsnd_dvc_attached;
+    plugin->iface.Detached = bb_rdpsnd_dvc_detached;
+    rc = entry_points->RegisterPlugin(entry_points, BB_RDPSND_DVC_PLUGIN_NAME,
+                                      &plugin->iface);
+    if (rc != CHANNEL_RC_OK)
+    {
+        bb_rdpsnd_free(plugin->protocol);
+        free(plugin);
+        bb_rdpsnd_debug_log("rdpsnd_dvc_register_failed rc=%u", (unsigned int)rc);
+        return rc;
+    }
+
+    bb_rdpsnd_debug_log("rdpsnd_dvc_registered plugin=\"%s\"",
+                        BB_RDPSND_DVC_PLUGIN_NAME);
+    return CHANNEL_RC_OK;
+}
+
+PVIRTUALCHANNELENTRY bb_rdpsnd_addin_provider(LPCSTR name, LPCSTR subsystem,
+                                              LPCSTR type, DWORD flags)
+{
+    if (name && strcmp(name, BB_RDPSND_DVC_PLUGIN_NAME) == 0 &&
+        (flags & FREERDP_ADDIN_CHANNEL_DYNAMIC))
+    {
+        return (PVIRTUALCHANNELENTRY)bb_rdpsnd_dvc_plugin_entry;
+    }
+
+    return freerdp_channels_load_static_addin_entry(name, subsystem, type, flags);
 }
 
 static VOID VCAPITYPE bb_rdpsnd_init_event(LPVOID lpUserParam, LPVOID pInitHandle,
@@ -943,15 +1245,12 @@ static BOOL VCAPITYPE bb_rdpsnd_entry_ex(PCHANNEL_ENTRY_POINTS_EX pEntryPoints,
         entry_points->MagicNumber != FREERDP_CHANNEL_MAGIC_NUMBER)
         return FALSE;
 
-    plugin = (BbRdpsndPlugin*)calloc(1, sizeof(BbRdpsndPlugin));
+    plugin = bb_rdpsnd_alloc_protocol();
     if (!plugin)
         return FALSE;
 
     plugin->entry_points = *entry_points;
     plugin->init_handle = pInitHandle;
-    plugin->pcm_format_no = -1;
-    pthread_mutex_init(&plugin->lock, NULL);
-    pthread_cond_init(&plugin->cond, NULL);
 
     memset(&channel_def, 0, sizeof(channel_def));
     strncpy(channel_def.name, RDPSND_CHANNEL_NAME, CHANNEL_NAME_LEN);

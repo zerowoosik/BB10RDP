@@ -2609,6 +2609,21 @@ static BOOL bb_load_channels(freerdp* instance)
     else
         debug_log_printf("drdynvc_channel_load_failed");
 
+    {
+        const char* const audio_dvc[] = { BB_RDPSND_DVC_PLUGIN_NAME };
+
+        if (!freerdp_client_add_dynamic_channel(settings, 1, audio_dvc))
+        {
+            debug_log_printf("channel_dynamic_add failed name=\"%s\"",
+                             BB_RDPSND_DVC_PLUGIN_NAME);
+            return FALSE;
+        }
+        debug_log_printf("channel_dynamic_add name=\"%s\" dynamic_channel_count=%u",
+                         BB_RDPSND_DVC_PLUGIN_NAME,
+                         (unsigned int)freerdp_settings_get_uint32(
+                             settings, FreeRDP_DynamicChannelCount));
+    }
+
     if (freerdp_settings_get_bool(settings, FreeRDP_SupportGraphicsPipeline))
     {
         const char* const rdpgfx_channel[] = { RDPGFX_CHANNEL_NAME };
@@ -2706,7 +2721,7 @@ static BOOL bb_pre_connect(freerdp* instance)
     {
         int rc;
 
-        if (freerdp_register_addin_provider(freerdp_channels_load_static_addin_entry, 0) !=
+        if (freerdp_register_addin_provider(bb_rdpsnd_addin_provider, 0) !=
             CHANNEL_RC_OK)
         {
             debug_log_printf("channel_register_addin_provider failed");
@@ -3299,19 +3314,17 @@ static bool configure_settings(RdpClient* client, freerdp* instance)
         return false;
     if (!freerdp_settings_set_bool(settings, FreeRDP_SoftwareGdi, TRUE))
         return false;
-    /* Always advertise graphics-pipeline support: it drives the
-     * RNS_UD_CS_SUPPORT_DYNVC_GFX_PROTOCOL early capability flag, and without
-     * it Windows 10 classifies the client as "RDP 7.1 or lower"
-     * (RdpCoreTS event 163) and never starts audio redirection at all. The
-     * actual Graphics DVC is only registered for RemoteApp sessions; plain
-     * sessions refuse it and the server falls back to legacy updates. */
+    /* Always advertise and load the graphics pipeline: completing the GFX
+     * capability exchange moves Windows 10 from event 163 (RDP 7.1) to event
+     * 162. Small-cache mode matches the client-mode value used by Windows App
+     * without advertising AVC, which this BB10 FreeRDP build cannot decode. */
     if (!freerdp_settings_set_bool(settings, FreeRDP_SupportGraphicsPipeline, TRUE))
         return false;
     if (!freerdp_settings_set_bool(settings, FreeRDP_RemoteFxCodec, FALSE))
         return false;
     if (!freerdp_settings_set_bool(settings, FreeRDP_GfxThinClient, remote_app_gfx))
         return false;
-    if (!freerdp_settings_set_bool(settings, FreeRDP_GfxSmallCache, remote_app_gfx))
+    if (!freerdp_settings_set_bool(settings, FreeRDP_GfxSmallCache, TRUE))
         return false;
     if (!freerdp_settings_set_bool(settings, FreeRDP_GfxProgressive, FALSE))
         return false;
