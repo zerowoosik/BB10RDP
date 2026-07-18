@@ -3289,7 +3289,13 @@ static bool configure_settings(RdpClient* client, freerdp* instance)
         return false;
     if (!freerdp_settings_set_bool(settings, FreeRDP_SoftwareGdi, TRUE))
         return false;
-    if (!freerdp_settings_set_bool(settings, FreeRDP_SupportGraphicsPipeline, remote_app_gfx))
+    /* Always advertise graphics-pipeline support: it drives the
+     * RNS_UD_CS_SUPPORT_DYNVC_GFX_PROTOCOL early capability flag, and without
+     * it Windows 10 classifies the client as "RDP 7.1 or lower"
+     * (RdpCoreTS event 163) and never starts audio redirection at all. The
+     * actual Graphics DVC is only registered for RemoteApp sessions; plain
+     * sessions refuse it and the server falls back to legacy updates. */
+    if (!freerdp_settings_set_bool(settings, FreeRDP_SupportGraphicsPipeline, TRUE))
         return false;
     if (!freerdp_settings_set_bool(settings, FreeRDP_RemoteFxCodec, FALSE))
         return false;
