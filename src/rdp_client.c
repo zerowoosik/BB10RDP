@@ -2608,29 +2608,27 @@ static BOOL bb_load_channels(freerdp* instance)
         debug_log_printf("drdynvc_channel_loaded always_on=true");
     else
         debug_log_printf("drdynvc_channel_load_failed");
+
+    if (freerdp_settings_get_bool(settings, FreeRDP_SupportGraphicsPipeline))
+    {
+        const char* const rdpgfx_channel[] = { RDPGFX_CHANNEL_NAME };
+
+        if (!freerdp_client_add_dynamic_channel(settings, 1, rdpgfx_channel))
+        {
+            debug_log_printf("channel_dynamic_add failed name=\"%s\"",
+                             RDPGFX_CHANNEL_NAME);
+            return FALSE;
+        }
+        debug_log_printf("channel_dynamic_add name=\"%s\" dynamic_channel_count=%u",
+                         RDPGFX_CHANNEL_NAME,
+                         (unsigned int)freerdp_settings_get_uint32(
+                             settings, FreeRDP_DynamicChannelCount));
+    }
 #endif
 
     if (bb->client && bb->client->config.remote_app &&
         bb->client->config.remote_app_program[0])
     {
-#if BB_HAS_RDPGFX_CLIENT
-        if (freerdp_settings_get_bool(settings, FreeRDP_SupportGraphicsPipeline))
-        {
-            const char* const rdpgfx_channel[] = { RDPGFX_CHANNEL_NAME };
-
-            if (!freerdp_client_add_dynamic_channel(settings, 1, rdpgfx_channel))
-            {
-                debug_log_printf("channel_dynamic_add failed name=\"%s\"",
-                                 RDPGFX_CHANNEL_NAME);
-                return FALSE;
-            }
-            debug_log_printf("channel_dynamic_add name=\"%s\" dynamic_channel_count=%u",
-                             RDPGFX_CHANNEL_NAME,
-                             (unsigned int)freerdp_settings_get_uint32(
-                                 settings, FreeRDP_DynamicChannelCount));
-        }
-#endif
-
         if (!bb_load_static_channel_direct(channels, settings, RAIL_SVC_CHANNEL_NAME,
                                            settings))
             return FALSE;
@@ -2700,13 +2698,42 @@ static BOOL bb_pre_connect(freerdp* instance)
     if (!apply_tls_compat_settings(settings, "pre_connect"))
         return FALSE;
 #if BB_HAS_RAIL_CLIENT
-    /* Always load channels: rdpsnd audio is wanted for every session, the
-     * RAIL/RDPGFX channels only when a RemoteApp profile asks for them. */
+    /* Always load audio and the graphics DVC. Windows 10 only enables its
+     * modern audio selection/fallback path after the client has completed
+     * the RDPGFX capability exchange; setting the early flag alone leaves
+     * the session classified as RDP 7.1 or older. RAIL stays RemoteApp-only. */
     instance->LoadChannels = bb_load_channels;
+    {
+        int rc;
+
+        if (freerdp_register_addin_provider(freerdp_channels_load_static_addin_entry, 0) !=
+            CHANNEL_RC_OK)
+        {
+            debug_log_printf("channel_register_addin_provider failed");
+            return FALSE;
+        }
+
+        rc = PubSub_SubscribeChannelConnected(instance->context->pubSub,
+                                               bb_channel_connected);
+        if (rc != CHANNEL_RC_OK)
+        {
+            debug_log_printf("channel_subscribe_connected failed rc=%d", rc);
+            return FALSE;
+        }
+
+        rc = PubSub_SubscribeChannelDisconnected(instance->context->pubSub,
+                                                  bb_channel_disconnected);
+        if (rc != CHANNEL_RC_OK)
+        {
+            debug_log_printf("channel_subscribe_disconnected failed rc=%d", rc);
+            return FALSE;
+        }
+
+        debug_log_printf("channel_events_subscribed rdpgfx_always=true");
+    }
     if (bb && bb->client && bb->client->config.remote_app &&
         bb->client->config.remote_app_program[0])
     {
-        int rc;
 #if defined(VARIANT_g) || !defined(QT_NO_DEBUG)
         void* direct_entry;
         void* provider_entry;
@@ -2716,12 +2743,6 @@ static BOOL bb_pre_connect(freerdp* instance)
 #endif
 #endif
 
-        if (freerdp_register_addin_provider(freerdp_channels_load_static_addin_entry, 0) !=
-            CHANNEL_RC_OK)
-        {
-            debug_log_printf("rail_register_addin_provider failed");
-            return FALSE;
-        }
 #if defined(VARIANT_g) || !defined(QT_NO_DEBUG)
         direct_entry = freerdp_channels_client_find_static_entry("VirtualChannelEntryEx",
                                                                  RAIL_SVC_CHANNEL_NAME);
@@ -2739,22 +2760,6 @@ static BOOL bb_pre_connect(freerdp* instance)
                          drdynvc_entry, rdpgfx_provider_entry);
 #endif
 #endif
-
-        rc = PubSub_SubscribeChannelConnected(instance->context->pubSub,
-                                              bb_channel_connected);
-        if (rc != CHANNEL_RC_OK)
-        {
-            debug_log_printf("rail_subscribe_connected failed rc=%d", rc);
-            return FALSE;
-        }
-
-        rc = PubSub_SubscribeChannelDisconnected(instance->context->pubSub,
-                                                 bb_channel_disconnected);
-        if (rc != CHANNEL_RC_OK)
-        {
-            debug_log_printf("rail_subscribe_disconnected failed rc=%d", rc);
-            return FALSE;
-        }
 
         debug_log_printf("rail_pre_connect enabled");
     }
