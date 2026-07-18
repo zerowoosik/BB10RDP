@@ -3314,10 +3314,10 @@ static bool configure_settings(RdpClient* client, freerdp* instance)
         return false;
     if (!freerdp_settings_set_bool(settings, FreeRDP_SoftwareGdi, TRUE))
         return false;
-    /* Always advertise and load the graphics pipeline: completing the GFX
-     * capability exchange moves Windows 10 from event 163 (RDP 7.1) to event
-     * 162. Small-cache mode matches the client-mode value used by Windows App
-     * without advertising AVC, which this BB10 FreeRDP build cannot decode. */
+    /* Always advertise and load the graphics pipeline.  The bundled FreeRDP
+     * now includes the OpenH264 decoder, so AVC420 can be advertised honestly.
+     * Windows 10 uses that modern GFX profile to enable remote audio for this
+     * client; small-cache mode also matches Windows App's client mode. */
     if (!freerdp_settings_set_bool(settings, FreeRDP_SupportGraphicsPipeline, TRUE))
         return false;
     if (!freerdp_settings_set_bool(settings, FreeRDP_RemoteFxCodec, FALSE))
@@ -3330,7 +3330,7 @@ static bool configure_settings(RdpClient* client, freerdp* instance)
         return false;
     if (!freerdp_settings_set_bool(settings, FreeRDP_GfxProgressiveV2, FALSE))
         return false;
-    if (!freerdp_settings_set_bool(settings, FreeRDP_GfxH264, FALSE))
+    if (!freerdp_settings_set_bool(settings, FreeRDP_GfxH264, TRUE))
         return false;
     if (!freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444, FALSE))
         return false;
