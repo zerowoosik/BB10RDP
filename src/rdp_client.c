@@ -2764,9 +2764,14 @@ static BOOL bb_pre_connect(freerdp* instance)
 #endif
     if (!freerdp_settings_set_bool(settings, FreeRDP_CertificateCallbackPreferPEM, TRUE))
         return FALSE;
-    if (!freerdp_settings_set_uint32(settings, FreeRDP_OsMajorType, OSMAJORTYPE_UNIX))
+    /* Match the OS tuple used by the macOS Windows App. Windows 10's RDP
+     * server uses this CS_CORE identity to enable the audio redirection
+     * path (AUDIO_PLAYBACK_DVC with a static rdpsnd fallback). Advertising
+     * UNIX/NATIVE_XSERVER leaves both transports unopened. */
+    if (!freerdp_settings_set_uint32(settings, FreeRDP_OsMajorType, OSMAJORTYPE_OSX))
         return FALSE;
-    if (!freerdp_settings_set_uint32(settings, FreeRDP_OsMinorType, OSMINORTYPE_NATIVE_XSERVER))
+    if (!freerdp_settings_set_uint32(settings, FreeRDP_OsMinorType,
+                                     OSMINORTYPE_UNSPECIFIED))
         return FALSE;
 
     return TRUE;
