@@ -44,6 +44,12 @@
 #else
 #define BB_HAS_RAIL_CLIENT 0
 #endif
+#if defined(WITH_CLIENT_CHANNELS) && defined(CHANNEL_RDPDR_CLIENT)
+#include <freerdp/channels/rdpdr.h>
+#define BB_HAS_RDPDR_CLIENT 1
+#else
+#define BB_HAS_RDPDR_CLIENT 0
+#endif
 #if defined(WITH_CLIENT_CHANNELS) && defined(CHANNEL_DRDYNVC_CLIENT) && \
     defined(CHANNEL_RDPGFX_CLIENT)
 #include <freerdp/channels/drdynvc.h>
@@ -2590,7 +2596,26 @@ static BOOL bb_load_channels(freerdp* instance)
         return FALSE;
     }
 
-    /* Audio playback is optional: a load failure must not kill the session. */
+    /* FreeRDP's channel dependency resolver requires rdpdr whenever rdpsnd is
+     * present.  Besides carrying redirected devices, rdpdr completes the core
+     * redirection handshake Windows uses before it starts either rdpsnd
+     * transport.  No local devices need to be announced here. */
+#if BB_HAS_RDPDR_CLIENT
+    if (!bb_load_static_channel_direct(channels, settings, RDPDR_SVC_CHANNEL_NAME, NULL))
+    {
+        debug_log_printf("rdpdr_channel_load_failed audio_disabled=true");
+        return FALSE;
+    }
+    debug_log_printf("rdpdr_channel_loaded required_by=rdpsnd mcs_channel_count=%u",
+                     (unsigned int)freerdp_settings_get_uint32(settings,
+                                                               FreeRDP_ChannelCount));
+#else
+    debug_log_printf("rdpdr_channel_unavailable audio_disabled=true");
+    return FALSE;
+#endif
+
+    /* Audio playback is optional after its required transport is present: a
+     * protocol load failure must not kill the rest of the session. */
     if (bb_rdpsnd_channel_load(channels, settings))
         debug_log_printf("rdpsnd_channel_loaded in_app=true mcs_channel_count=%u",
                          (unsigned int)freerdp_settings_get_uint32(settings,
@@ -3255,6 +3280,8 @@ static bool configure_settings(RdpClient* client, freerdp* instance)
     if (!freerdp_settings_set_bool(settings, FreeRDP_PromptForCredentials, FALSE))
         return false;
     if (!freerdp_settings_set_bool(settings, FreeRDP_AudioPlayback, TRUE))
+        return false;
+    if (!freerdp_settings_set_bool(settings, FreeRDP_DeviceRedirection, TRUE))
         return false;
     if (!freerdp_settings_set_bool(settings, FreeRDP_RemoteConsoleAudio, FALSE))
         return false;
