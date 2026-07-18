@@ -2,8 +2,9 @@
 
 ## 현재 상태 (한 줄)
 
-**해결 완료.** 기기에 설치된 **b52 Debug(1.0.0.52)**에서 XPS(Win10 19045)의
-`AUDIO_PLAYBACK_DVC` 오디오를 QNX QSA로 재생했고, 2026-07-18 사용자가 실제 소리 출력을 확인했다.
+**해결 완료.** b52 Debug에서 XPS(Win10 19045)의 `AUDIO_PLAYBACK_DVC` 오디오를
+QNX QSA로 재생했고, 2026-07-18 사용자가 실제 소리 출력을 확인했다. 같은 수정이 들어간
+**b53 Device-Release(1.0.0.53)**를 빌드해 현재 기기에 설치했다.
 
 최종 원인은 두 개였다. FreeRDP 빌드/앱 채널 목록에 rdpsnd의 필수 선행 채널인 `rdpdr`가
 빠져 서버가 오디오 DVC를 열지 않았고, 이를 해결한 뒤에는 앱의 `TS_SND_FORMATS` 파서가
@@ -75,6 +76,10 @@ rdpsnd_dvc_data length=32768
 실제 소리가 난다고 확인했다. 설치 기록도 `actual_app_version::1.0.0.52`,
 `progress::100`, `result::success`로 확인했다.
 
+이후 같은 소스의 b53 `Device-Release` BAR를 최적화 빌드해 설치했으며,
+`actual_app_version::1.0.0.53`, `progress::100`, `result::success`를 확인했다.
+BlackBerry 서명 서버 종료 때문에 BAR 패키징은 `-devMode`지만 실행 바이너리는 Release 구성이다.
+
 최종 관련 커밋:
 
 | 커밋 | 내용 |
@@ -82,6 +87,7 @@ rdpsnd_dvc_data length=32768
 | `ccdc70f` | rdpsnd보다 먼저 rdpdr 등록, DeviceRedirection 활성화 |
 | `75da543` | rdpdr 포함 FreeRDP 런타임 라이브러리 반영 |
 | `abc6e24` | TS_SND_FORMATS 포맷 수/버전 body 오프셋 수정 (b52) |
+| `4346c42` | 검증된 오디오 수정의 b53 Device-Release 준비 |
 
 ---
 
@@ -100,6 +106,7 @@ rdpsnd_dvc_data length=32768
 | ccdc70f | 51 | **rdpdr 정적 채널 선등록** + DeviceRedirection 활성화. 서버가 AUDIO_PLAYBACK_DVC를 처음 개통 |
 | 75da543 | 51 | rdpdr 포함 FreeRDP 런타임 라이브러리 반영 |
 | abc6e24 | 52 | **TS_SND_FORMATS body 오프셋 수정**. 포맷 협상·QSA 재생·실청 성공 |
+| 4346c42 | 53 | 검증된 수정으로 **Device-Release** 빌드·기기 설치 성공 |
 
 ## 2. rdpsnd 구현 아키텍처 (f6164a5)
 
@@ -138,7 +145,7 @@ C:\bb10dev\bb10ssh\putty\plink.exe -batch -i C:\bb10dev\bb10ssh\private.ppk root
   ". /base/scripts/sudtools.sh; sud_install_package_2 -T 90 /var/android/<bar>"
 ```
 
-- 빌드 전 bar-descriptor.xml `<buildId>` +1 (해결 검증 빌드는 52)
+- 빌드 전 bar-descriptor.xml `<buildId>` +1 (실청 검증 Debug는 52, 현재 설치 Release는 53)
 - debug BAR = `BB10RDP-device-debug-devmode.bar`(D 아이콘), release = `BB10RDP-device-release.bar`
 
 ## 4. 로그 위치
