@@ -3315,9 +3315,10 @@ static bool configure_settings(RdpClient* client, freerdp* instance)
     if (!freerdp_settings_set_bool(settings, FreeRDP_SoftwareGdi, TRUE))
         return false;
     /* Always advertise and load the graphics pipeline.  The bundled FreeRDP
-     * now includes the OpenH264 decoder, so AVC420 can be advertised honestly.
-     * Windows 10 uses that modern GFX profile to enable remote audio for this
-     * client; small-cache mode also matches Windows App's client mode. */
+     * now includes the OpenH264 decoder, so AVC420 and AVC444 can be
+     * advertised honestly.  FreeRDP omits every RDPGFX 10.x capability when
+     * H264 is enabled without AVC444, leaving Windows on the 8.1/AVC mode 0
+     * path that never opens remote audio for this client. */
     if (!freerdp_settings_set_bool(settings, FreeRDP_SupportGraphicsPipeline, TRUE))
         return false;
     if (!freerdp_settings_set_bool(settings, FreeRDP_RemoteFxCodec, FALSE))
@@ -3332,9 +3333,9 @@ static bool configure_settings(RdpClient* client, freerdp* instance)
         return false;
     if (!freerdp_settings_set_bool(settings, FreeRDP_GfxH264, TRUE))
         return false;
-    if (!freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444, FALSE))
+    if (!freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444, TRUE))
         return false;
-    if (!freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444v2, FALSE))
+    if (!freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444v2, TRUE))
         return false;
     if (!freerdp_settings_set_bool(settings, FreeRDP_GfxPlanar, remote_app_gfx))
         return false;
